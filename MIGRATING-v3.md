@@ -46,16 +46,15 @@ versions, including release candidates visible to the updater. Automation that r
 command forms when v3 becomes available. Check the installed version with
 `kmt about`.
 
-Install v2 and the v3 release candidate into separate directories to compare
+Install v2 and v3 into separate directories to compare
 their behavior. Use each command after the corresponding tag is available.
 
 ```sh
 GOBIN="$(pwd)/bin/v2" go install github.com/ad3n/kmt/v2@v2.7.3
-GOBIN="$(pwd)/bin/v3" go install github.com/ad3n/kmt/v3@v3.0.0-rc.1
+GOBIN="$(pwd)/bin/v3" go install github.com/ad3n/kmt/v3@v3.0.0
 ```
 
-After the stable tag is published, use `github.com/ad3n/kmt/v3@v3.0.0` for
-pinned installations. To roll back the CLI, run the pinned v2 binary and
+To roll back the CLI, run the pinned v2 binary and
 restore the v2 argument forms in scripts. Changing the executable has no
 effect on migrations already applied to the database.
 
