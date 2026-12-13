@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ad3n/kmt/v2/pkg/config"
+	"github.com/ad3n/kmt/v3/pkg/config"
 )
 
 func TestMigrationCleanupRequiresCompletePairs(t *testing.T) {

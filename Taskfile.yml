@@ -5,4 +5,4 @@ tasks:
       - go get -u ./...
   run:
     cmds:
-      - go run main.go {{.CLI_ARGS}}
+      - go run . {{.CLI_ARGS}}

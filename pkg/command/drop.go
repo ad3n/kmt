@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/ad3n/kmt/v2/pkg/config"
+	"github.com/ad3n/kmt/v3/pkg/config"
 
 	"github.com/briandowns/spinner"
 	gomigrate "github.com/golang-migrate/migrate/v4"

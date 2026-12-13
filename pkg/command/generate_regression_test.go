@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ad3n/kmt/v2/pkg/config"
+	"github.com/ad3n/kmt/v3/pkg/config"
 )
 
 func TestGenerateTablesGlobalIncludeDataPreservesScope(t *testing.T) {
@@ -291,5 +291,43 @@ func TestGenerateDoesNotWrapMigrationVersion(t *testing.T) {
 	_, err := g.generateTablesInRoot(t.Context(), "source", "public", nil, root, math.MaxInt64-3, &GenerateScope{Tables: []string{"plain"}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "version exhausted") {
 		t.Fatalf("error = %v, want migration version exhaustion", err)
+	}
+}
+
+func TestGenerateConfiguredSchemasPreservesScopeAndIncludeData(t *testing.T) {
+	g, folder := newTestGenerator(t, false)
+	g.config.Folder = folder
+	g.config.Connections["source"].Schemas["sales"] = nil
+	scope := &GenerateScope{Tables: []string{"items"}, IncludeData: true}
+	if err := g.CallConfiguredContext(t.Context(), "source", scope); err != nil {
+		t.Fatal(err)
+	}
+
+	if !reflect.DeepEqual(scope, &GenerateScope{Tables: []string{"items"}, IncludeData: true}) {
+		t.Fatalf("scope changed: %+v", scope)
+	}
+
+	for _, schema := range []string{"public", "sales"} {
+		dir := filepath.Join(folder, schema)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(entries) != 8 {
+			t.Fatalf("%s contains %d migration files, want 8", schema, len(entries))
+		}
+
+		found := false
+		for _, file := range entries {
+			if strings.HasSuffix(file.Name(), "_insert_"+schema+"_items.up.sql") {
+				assertFileContent(t, dir, file.Name(), "INSERT INTO "+schema+".items VALUES (1);\n")
+				found = true
+			}
+		}
+
+		if !found {
+			t.Fatalf("missing insert for selected table in %s", schema)
+		}
 	}
 }

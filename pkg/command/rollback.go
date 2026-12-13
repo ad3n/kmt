@@ -3,7 +3,7 @@ package command
 import (
 	"path/filepath"
 
-	"github.com/ad3n/kmt/v2/pkg/config"
+	"github.com/ad3n/kmt/v3/pkg/config"
 )
 
 type rollback struct {

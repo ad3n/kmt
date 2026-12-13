@@ -8,7 +8,7 @@ import (
 	"math"
 	"path/filepath"
 
-	"github.com/ad3n/kmt/v2/pkg/config"
+	"github.com/ad3n/kmt/v3/pkg/config"
 
 	gomigrate "github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/source"

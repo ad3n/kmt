@@ -1,8 +1,8 @@
 package command
 
 import (
-	"github.com/ad3n/kmt/v2/pkg/config"
-	"github.com/ad3n/kmt/v2/pkg/db"
+	"github.com/ad3n/kmt/v3/pkg/config"
+	"github.com/ad3n/kmt/v3/pkg/db"
 )
 
 type inspect struct {

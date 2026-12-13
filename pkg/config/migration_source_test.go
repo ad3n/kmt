@@ -155,3 +155,33 @@ func TestMigrationEngineSkipsIncompletePairs(t *testing.T) {
 		})
 	}
 }
+
+func TestMigrationSnapshotDoesNotSeeNewPairs(t *testing.T) {
+	folder := t.TempDir()
+	writePair := func(stem string) {
+		for _, suffix := range []string{".up.sql", ".down.sql"} {
+			if err := os.WriteFile(filepath.Join(folder, stem+suffix), nil, 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	writePair("104_orders")
+	writePair("107_status")
+
+	snapshot, files, err := OpenMigrationSnapshot(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := snapshot.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	writePair("105_audit")
+	for range 2 {
+		next, err := snapshot.Next(104)
+		if err != nil || next != 107 || len(files) != 4 {
+			t.Fatalf("next %d, files %v, error %v", next, files, err)
+		}
+	}
+}

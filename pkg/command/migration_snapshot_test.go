@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/ad3n/kmt/v2/pkg/config"
+	"github.com/ad3n/kmt/v3/pkg/config"
 )
 
 func TestMigrationCommandsIgnorePairsCompletedAfterOpeningSnapshot(t *testing.T) {

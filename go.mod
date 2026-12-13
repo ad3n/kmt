@@ -1,9 +1,8 @@
-module github.com/ad3n/kmt/v2
+module github.com/ad3n/kmt/v3
 
 go 1.27.4
 
 require (
-	github.com/aquasecurity/table v1.11.0
 	github.com/briandowns/spinner v1.23.2
 	github.com/fatih/color v1.19.0
 	github.com/go-git/go-git/v6 v6.0.0-beta.2

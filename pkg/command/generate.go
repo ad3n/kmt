@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -17,8 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ad3n/kmt/v2/pkg/config"
-	"github.com/ad3n/kmt/v2/pkg/db"
+	"github.com/ad3n/kmt/v3/pkg/config"
+	"github.com/ad3n/kmt/v3/pkg/db"
 
 	"github.com/briandowns/spinner"
 )
@@ -59,6 +60,21 @@ func NewGenerate(config *config.Migration, connection *sql.DB) *generate {
 		config:     config,
 		connection: connection,
 	}
+}
+
+func (g *generate) CallConfiguredContext(ctx context.Context, connection string, scope *GenerateScope) error {
+	source := g.config.Connections[connection]
+	if source == nil {
+		return fmt.Errorf("config for %q not found", connection)
+	}
+
+	for _, schema := range slices.Sorted(maps.Keys(source.Schemas)) {
+		if err := g.CallContext(ctx, connection, schema, scope); err != nil {
+			return err
+		}
+	}
+
+	return ctx.Err()
 }
 
 func (g *generate) CallContext(ctx context.Context, connection string, schema string, scope *GenerateScope) error {

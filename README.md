@@ -1,6 +1,6 @@
 # Kejawen Migration Tool (KMT)
 
-Manage postgresql cluster migration easly
+Manage PostgreSQL migrations across connections, schemas, and clusters.
 
 ## Requirements
 
@@ -22,63 +22,49 @@ Manage postgresql cluster migration easly
 
 ## Install
 
-### Using Go Install
+Install the v3 release candidate from its tag once it is published.
 
-- Install `go install github.com/ad3n/kmt/v2@latest` to install `kmt` into `$GOBIN`
+```sh
+go install github.com/ad3n/kmt/v3@v3.0.0-rc.1
+kmt help
+```
 
-- Check using `kmt help`
-
-### Using Go Build
-
-- Clone repository `git clone github.com/ad3n/kmt`
-
-- Run `go build -o kmt`
-
-- Check using `./kmt help`
+To build the current checkout, run `go build -o kmt .`.
 
 ## Upgrade
 
-- Run `kmt upgrade` to upgrade to lastest version
+`kmt upgrade` can install a newer major version. Update automation using the
+[v2 to v3 migration guide](MIGRATING-v3.md).
 
-## Commands available
+## Commands
 
-- `kmt create <schema> <name>` to create new migration file
+| Command | Purpose |
+| --- | --- |
+| `create <schema> <name>` | Create a local migration pair. |
+| `validate [<schema>]` | Check local migration names, pairs, and versions. |
+| `generate [<schema>] --from <source>` | Generate migration pairs from a PostgreSQL database. |
+| `plan <target> [<schema>] [--from <source>]` | Preview upward migrations for a connection or cluster. |
+| `diff <target> [<schema>] --from <source>` | Compare migration versions and schema objects. |
+| `diff <connection> <schema> --table <table>` | Inspect a single table. |
+| `version <target> [<schema>]` | Show migration states for a connection or cluster. |
+| `make <destination> <schema> --from <source>` | Advance one destination to the source version. |
+| `sync <cluster> <schema> [--from <source>]` | Advance the cluster using local migrations or a source version. |
+| `up <connection> <schema>` | Apply pending migrations. |
+| `down <connection> <schema>` | Apply down migrations. |
+| `run <connection> <schema> <step>` | Apply a number of up migrations. |
+| `rollback <connection> <schema> <step>` | Apply a number of down migrations. |
+| `migrate <connection> <schema> <version>` | Migrate to a specific version. |
+| `set <connection> <schema> <version>` | Set the tracked version without executing migration SQL. |
+| `clean <connection> <schema>` | Recover a dirty migration. |
+| `drop <connection> <schema>` | Drop migrations for a connection and schema. |
+| `test` | Test the configuration. |
+| `upgrade` | Upgrade the KMT binary. |
+| `about` | Show the installed version. |
+| `help [<command>]` | Show command usage. |
 
-- `kmt up <connection> <schema>` to deploy migration(s) from database and schema
-
-- `kmt down <connection> <schema>` to down migration(s) from database and schema
-
-- `kmt drop <connection> <schema>` to drop migration(s) from database and schema
-
-- `kmt generate <connection> [<schema> [--table=<tables> --view=<views> --function=<functions> --mview=<mviews> --include-data]` to reverse migration from your `source` database and schema with options `table`, `view`, `function`, and `mview` (materialize view) seperate with comma
-
-- `kmt rollback <connection> <schema> <step>` to rollback migration version from database and schema
-
-- `kmt run <connection> <schema> <step>` to run migration version from database and schema
-
-- `kmt sync <connection> <cluster> <schema>` to sync migration in cluster for schema
-
-- `kmt set <connection> <schema> <version>` to set migration to specific version without running migration file(s)
-
-- `kmt migrate <connection> <schema> <version>` to set migration to specific version
-
-- `kmt clean <connection> <schema>` to clean migration on database and schema
-
-- `kmt version <connection>|<cluster> [<schema>]` to show migration version on cluster/database and schema
-
-- `kmt compare <connection1> <connection2> [<schema>]` to compare migration from databases
-
-- `kmt inspect <table> <schema> <connection1> [<connection2> ...]` to inspect table on specific schema
-
-- `kmt make <schema> <connection> <destination>` to make `schema` on `destination` has same version with the `source`
-
-- `kmt test` to test configuration
-
-- `kmt upgrade` to upgrade cli
-
-- `kmt about` to show version
-
-Run `kmt help` for complete commands
+Use `--format json` with `validate`, `plan`, `diff`, or `version` for CI.
+`generate` accepts `--table`, `--enum`, `--function`, `--view`, `--mview`,
+and `--include-data`.
 
 ## Usage
 
@@ -90,7 +76,6 @@ Run `kmt help` for complete commands
 migration:
     pg_dump: /usr/bin/pg_dump
     folder: migrations
-    source: default
     clusters:
         local: [local]
     connections:
@@ -121,18 +106,4 @@ migration:
                         - data_included_tables
 ```
 
-- Create new migration or generate from `source`
-
-## TODO
-
-- [x] Migrate tables
-- [x] Migrate enums (UDT)
-- [x] Migrate functions
-- [x] Migrate views
-- [x] Migrate materialized views
-- [x] Show migration version
-- [x] Show State/Compare
-- [x] Upgrade Command
-- [x] Refactor Codes
-- [x] Table level comparison
-- [x] Dump sql for table comparison
+- Create a migration or run `kmt generate public --from default`

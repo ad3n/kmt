@@ -126,19 +126,28 @@ func (m migrationDatabase) Close() error {
 }
 
 func Parse(path string) *Config {
+	cfg, err := Load(path)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	return cfg
+}
+
+func Load(path string) (*Config, error) {
 	cfg := Config{}
 	c, err := os.ReadFile(path)
 	if err != nil {
-		log.Fatalf("Kmtfile.yml not found")
+		return nil, fmt.Errorf("read Kmtfile.yml: %w", err)
 	}
 
 	err = yaml.Unmarshal(c, &cfg)
 	if err != nil {
-		log.Fatal("invalid migration YAML configuration")
+		return nil, errors.New("invalid migration YAML configuration")
 	}
 
 	if cfg.Migration == nil {
-		log.Fatal("migration configuration is missing")
+		return nil, errors.New("migration configuration is missing")
 	}
 
 	if cfg.Migration.PgDump == "" {
@@ -151,7 +160,7 @@ func Parse(path string) *Config {
 
 	for name, connection := range cfg.Migration.Connections {
 		if connection == nil {
-			log.Fatalf("database connection %q has no configuration", name)
+			return nil, fmt.Errorf("database connection %q has no configuration", name)
 		}
 
 		for schema, options := range connection.Schemas {
@@ -168,5 +177,5 @@ func Parse(path string) *Config {
 		}
 	}
 
-	return &cfg
+	return &cfg, nil
 }

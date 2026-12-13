@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ad3n/kmt/v2/pkg/config"
+	"github.com/ad3n/kmt/v3/pkg/config"
 )
 
 var (

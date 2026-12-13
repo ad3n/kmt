@@ -4,19 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
-	"maps"
 	"os"
 	"os/signal"
-	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/ad3n/kmt/v2/pkg/command"
-	"github.com/ad3n/kmt/v2/pkg/config"
-	"github.com/ad3n/kmt/v2/pkg/db"
+	"github.com/ad3n/kmt/v3/pkg/command"
+	"github.com/ad3n/kmt/v3/pkg/config"
 
-	"github.com/aquasecurity/table"
 	"github.com/fatih/color"
 	"github.com/urfave/cli/v3"
 )
@@ -51,8 +46,31 @@ func parseFlagList(value string) []string {
 }
 
 func main() {
-	cfg := config.Parse(config.CONFIG_FILE)
+	app := newApp(func() (*config.Migration, error) {
+		cfg, err := config.Load(config.CONFIG_FILE)
+		if err != nil {
+			return nil, err
+		}
+
+		return cfg.Migration, nil
+	})
+	if err := app.Run(context.Background(), os.Args); err != nil {
+		fmt.Fprintln(app.ErrWriter, err)
+		var exit cli.ExitCoder
+		if errors.As(err, &exit) {
+			os.Exit(exit.ExitCode())
+		}
+
+		os.Exit(2)
+	}
+}
+
+func newApp(load func() (*config.Migration, error)) *cli.Command {
+	var cfg *config.Migration
 	app := &cli.Command{
+		Writer:                 os.Stdout,
+		ErrWriter:              os.Stderr,
+		ExitErrHandler:         func(context.Context, *cli.Command, error) {},
 		Name:                   "kmt",
 		Usage:                  "Kejawen Migration Tool (KMT)",
 		Description:            "kmt help",
@@ -61,14 +79,21 @@ func main() {
 			{
 				Name:        "sync",
 				Aliases:     []string{"sy"},
-				Description: "sync <connection> <cluster> <schema>",
-				Usage:       "Set the <cluster> <schema> to <connection> version",
+				Description: "sync <cluster> <schema> [--from <source> | --exclude <connection>]",
+				Usage:       "Run migrations on a cluster",
+				Flags:       []cli.Flag{fromFlag(), &cli.StringFlag{Name: "exclude", OnlyOnce: true}},
 				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.NArg() < 3 {
-						return errors.New("not enough arguments. Usage: kmt sync <connection> <cluster> <schema>")
+					cluster, schema := cmd.Args().Get(0), cmd.Args().Get(1)
+					if from := cmd.String("from"); from != "" {
+						return runFrom(ctx, cmd, cfg, cluster, schema, from, true)
 					}
 
-					return command.NewSync(cfg.Migration).Run(cmd.Args().Get(0), cmd.Args().Get(1), cmd.Args().Get(2))
+					exclude := cmd.String("exclude")
+					if exclude != "" && cfg.Connections[exclude] == nil {
+						return fmt.Errorf("unknown excluded connection %q", exclude)
+					}
+
+					return command.NewSync(cfg).Run(exclude, cluster, schema)
 				},
 			},
 			{
@@ -76,24 +101,17 @@ func main() {
 				Description: "up <connection> <schema>",
 				Usage:       "Migration up",
 				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.NArg() < 2 {
-						return errors.New("not enough arguments. Usage: kmt up <connection> <schema>")
-					}
-
-					return command.NewUp(cfg.Migration).Call(cmd.Args().Get(0), cmd.Args().Get(1))
+					return command.NewUp(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1))
 				},
 			},
 			{
 				Name:        "make",
 				Aliases:     []string{"mk"},
-				Description: "make <schema> <connection> <destination>",
+				Description: "make <destination> <schema> --from <source>",
+				Flags:       []cli.Flag{fromFlag()},
 				Usage:       "Make <schema> on the <destination> has same version with the <connection>",
 				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.NArg() < 3 {
-						return errors.New("not enough arguments. Usage: kmt make <schema> <connection> <destination>")
-					}
-
-					return command.NewCopy(cfg.Migration).Call(cmd.Args().Get(0), cmd.Args().Get(1), cmd.Args().Get(2))
+					return runFrom(ctx, cmd, cfg, cmd.Args().Get(0), cmd.Args().Get(1), cmd.String("from"), false)
 				},
 			},
 			{
@@ -102,18 +120,12 @@ func main() {
 				Description: "rollback <connection> <schema> <step>",
 				Usage:       "Rollback migration on <connection> <schema> for <step> step(s)",
 				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.NArg() < 3 {
-						return errors.New("not enough arguments. Usage: kmt rollback <connection> <schema> <step>")
-					}
-
 					n, err := strconv.ParseInt(cmd.Args().Get(2), 10, 0)
 					if err != nil {
-						config.ErrorColor.Println("Step is not number")
-
-						return nil
+						return fmt.Errorf("invalid migration step %q", cmd.Args().Get(2))
 					}
 
-					return command.NewRollback(cfg.Migration).Call(cmd.Args().Get(0), cmd.Args().Get(1), int(n))
+					return command.NewRollback(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1), int(n))
 				},
 			},
 			{
@@ -122,18 +134,12 @@ func main() {
 				Description: "run <connection> <schema> <step>",
 				Usage:       "Run migration on <connection> <schema> for <step> step(s)",
 				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.NArg() < 3 {
-						return errors.New("not enough arguments. Usage: kmt run <connection> <schema> <step>")
-					}
-
 					n, err := strconv.ParseInt(cmd.Args().Get(2), 10, 0)
 					if err != nil {
-						config.ErrorColor.Println("Step is not number")
-
-						return nil
+						return fmt.Errorf("invalid migration step %q", cmd.Args().Get(2))
 					}
 
-					return command.NewRun(cfg.Migration).Call(cmd.Args().Get(0), cmd.Args().Get(1), int(n))
+					return command.NewRun(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1), int(n))
 				},
 			},
 			{
@@ -142,18 +148,12 @@ func main() {
 				Description: "set <connection> <schema> <version>",
 				Usage:       "Set migration on <connection> <schema> to <version> without running migration file(s)",
 				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.NArg() < 3 {
-						return errors.New("not enough arguments. Usage: kmt set <connection> <schema> <version>")
-					}
-
 					n, err := strconv.ParseInt(cmd.Args().Get(2), 10, 0)
 					if err != nil {
-						config.ErrorColor.Println("Version is not number")
-
-						return nil
+						return fmt.Errorf("invalid migration version %q", cmd.Args().Get(2))
 					}
 
-					return command.NewSet(cfg.Migration).Call(cmd.Args().Get(0), cmd.Args().Get(1), int(n))
+					return command.NewSet(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1), int(n))
 				},
 			},
 			{
@@ -162,18 +162,12 @@ func main() {
 				Description: "migrate <connection> <schema> <version>",
 				Usage:       "Migrate <connection> <schema> to specific <version>",
 				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.NArg() < 3 {
-						return errors.New("not enough arguments. Usage: kmt migrate <connection> <schema> <version>")
-					}
-
 					n, err := strconv.ParseInt(cmd.Args().Get(2), 10, 0)
 					if err != nil {
-						config.ErrorColor.Println("Version is not number")
-
-						return nil
+						return fmt.Errorf("invalid migration version %q", cmd.Args().Get(2))
 					}
 
-					return command.NewMigrate(cfg.Migration).Call(cmd.Args().Get(0), cmd.Args().Get(1), int(n))
+					return command.NewMigrate(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1), int(n))
 				},
 			},
 			{
@@ -182,11 +176,7 @@ func main() {
 				Description: "down <connection> <schema>",
 				Usage:       "Downing migration on <connection> <schema>",
 				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.NArg() < 2 {
-						return errors.New("not enough arguments. Usage: kmt down <connection> <schema>")
-					}
-
-					return command.NewDown(cfg.Migration).Call(cmd.Args().Get(0), cmd.Args().Get(1))
+					return command.NewDown(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1))
 				},
 			},
 			{
@@ -195,11 +185,7 @@ func main() {
 				Description: "drop <connection> <schema>",
 				Usage:       "Dropping migration on <connection> <schema>",
 				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.NArg() < 2 {
-						return errors.New("not enough arguments. Usage: kmt drop <connection> <schema>")
-					}
-
-					return command.NewDrop(cfg.Migration).Call(cmd.Args().Get(0), cmd.Args().Get(1))
+					return command.NewDrop(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1))
 				},
 			},
 			{
@@ -208,11 +194,7 @@ func main() {
 				Description: "clean <connection> <schema>",
 				Usage:       "Clean dirty migration on <connection> <schema>",
 				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.NArg() < 2 {
-						return errors.New("not enough arguments. Usage: kmt clean <connection> <schema>")
-					}
-
-					return command.NewClean(cfg.Migration).Call(cmd.Args().Get(0), cmd.Args().Get(1))
+					return command.NewClean(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1))
 				},
 			},
 			{
@@ -221,17 +203,14 @@ func main() {
 				Description: "create <schema> <name>",
 				Usage:       "Create new migration files for <schema> with name <name>",
 				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.NArg() < 2 {
-						return errors.New("not enough arguments. Usage: kmt create <schema> <name>")
-					}
-
-					return command.NewCreate(cfg.Migration).Call(cmd.Args().Get(0), cmd.Args().Get(1))
+					return command.NewCreate(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1))
 				},
 			},
 			{
 				Name:    "generate",
 				Aliases: []string{"gn"},
 				Flags: []cli.Flag{
+					fromFlag(),
 					&cli.StringFlag{
 						Name:    "table",
 						Aliases: []string{"tables"},
@@ -263,19 +242,11 @@ func main() {
 						Usage:   "include data for every generated table",
 					},
 				},
-				Description: "generate <connection> [<schema> [--table=<tables> --view=<views> --function=<functions> --mview=<mviews> --include-data]",
-				Usage:       "Generate migrations from <connection> on <schema> with options [--table=<tables> --view=<views> --function=<functions> --mview=<mviews> --include-data]",
-				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.NArg() < 1 {
-						return errors.New("not enough arguments. Usage: kmt generate <connection> [<schema> [--table=<tables> --view=<views> --function=<functions> --mview=<mviews> --include-data]")
-					}
-
-					if cmd.NArg() > 2 {
-						return errors.New("too many arguments. Usage: kmt generate <connection> [<schema>] [options]")
-					}
-
-					connection := cmd.Args().Get(0)
-					source, ok := cfg.Migration.Connections[connection]
+				Description: "generate [<schema>] --from <source> [flags]",
+				Usage:       "Generate migrations from a database",
+				Action: func(ctx context.Context, cmd *cli.Command) (err error) {
+					connection := cmd.String("from")
+					source, ok := cfg.Connections[connection]
 					if !ok {
 						return fmt.Errorf("connection '%s' not found", connection)
 					}
@@ -284,413 +255,18 @@ func main() {
 					if err != nil {
 						return err
 					}
-					defer db.Close()
+					defer func() { err = errors.Join(err, db.Close()) }()
 
 					ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 					defer stop()
 
-					cmdGenerate := command.NewGenerate(cfg.Migration, db)
-					args := cmd.Args().Slice()
-					includeData := cmd.Bool("include-data")
-					if len(args) == 1 {
-						scope := &command.GenerateScope{IncludeData: includeData}
-						for _, schema := range slices.Sorted(maps.Keys(source.Schemas)) {
-							if err := cmdGenerate.CallContext(ctx, connection, schema, scope); err != nil {
-								return err
-							}
-						}
-
-						return nil
+					cmdGenerate := command.NewGenerate(cfg, db)
+					scope := generateScope(cmd)
+					if cmd.NArg() == 0 {
+						return cmdGenerate.CallConfiguredContext(ctx, connection, scope)
 					}
 
-					schema := args[1]
-					scope := &command.GenerateScope{
-						Tables:            parseFlagList(cmd.String("table")),
-						Enums:             parseFlagList(cmd.String("enum")),
-						Functions:         parseFlagList(cmd.String("function")),
-						Views:             parseFlagList(cmd.String("view")),
-						MaterializedViews: parseFlagList(cmd.String("mview")),
-						IncludeData:       includeData,
-					}
-
-					return cmdGenerate.CallContext(ctx, connection, schema, scope)
-				},
-			},
-			{
-				Name:        "version",
-				Aliases:     []string{"v"},
-				Description: "version <connection>|<cluster> [<schema>]",
-				Usage:       "Show migration version on <connection>|<cluster> [<schema>]",
-				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.NArg() < 1 {
-						return errors.New("not enough arguments. Usage: kmt version <connection>|<cluster> [<schema>]")
-					}
-
-					cmdVersion := command.NewVersion(cfg.Migration)
-
-					t := table.New(os.Stdout)
-					t.SetHeaderStyle(table.StyleBold)
-					t.SetLineStyle(table.StyleBrightBlack)
-					t.SetDividers(table.UnicodeRoundedDividers)
-					t.AddHeaders("NO", "CONNECTION", "SCHEMA", "FILE", "VERSION", "SYNC", "DIFF")
-
-					if cmd.NArg() == 2 {
-						db := cmd.Args().Get(0)
-						schema := cmd.Args().Get(1)
-						report, err := cmdVersion.Report(db, schema)
-						if err != nil {
-							config.ErrorColor.Println(err.Error())
-
-							return nil
-						}
-
-						sync := report.InSync
-						status := color.New(color.FgRed, color.Bold).Sprint("x")
-						if sync {
-							status = color.New(color.FgGreen).Sprint("v")
-						}
-
-						t.AddRow("1", db, schema, strconv.Itoa(int(report.Latest)), strconv.Itoa(int(report.Database)), status, strconv.Itoa(report.Diff))
-						t.Render()
-
-						return nil
-					}
-
-					db := cmd.Args().Get(0)
-					connections, ok := cfg.Migration.Clusters[db]
-					if !ok {
-						if _, ok := cfg.Migration.Connections[db]; !ok {
-							return fmt.Errorf("cluster/connection '%s' not found", db)
-						}
-
-						connections = []string{db}
-					}
-
-					for _, name := range connections {
-						if _, ok := cfg.Migration.Connections[name]; !ok {
-							return fmt.Errorf("connection for '%s' not found", name)
-						}
-					}
-
-					rows, err := cmdVersion.Reports(connections)
-					if err != nil {
-						config.ErrorColor.Println(err.Error())
-
-						return nil
-					}
-
-					for i, row := range rows {
-						status := color.New(color.FgRed, color.Bold).Sprint("x")
-						if row.InSync {
-							status = color.New(color.FgGreen).Sprint("v")
-						}
-
-						t.AddRow(color.New(color.Bold).Sprint(i+1), row.Connection, row.Schema, strconv.Itoa(int(row.Latest)), strconv.Itoa(int(row.Database)), status, strconv.Itoa(row.Diff))
-					}
-
-					t.Render()
-
-					return nil
-				},
-			},
-			{
-				Name:        "compare",
-				Aliases:     []string{"c"},
-				Description: "compare <connection1> <connection2> [<schema>]",
-				Usage:       "Compare migration <connection1> with <connection2> on [<schema>]",
-				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.NArg() < 2 {
-						return errors.New("not enough arguments. Usage: kmt compare <connection1> <connection2> [<schema>]")
-					}
-
-					cmdCompare := command.NewCompare(cfg.Migration)
-
-					t := table.New(os.Stdout)
-					t.SetHeaderStyle(table.StyleBold)
-					t.SetLineStyle(table.StyleBrightBlack)
-					t.SetDividers(table.UnicodeRoundedDividers)
-
-					source, ok := cfg.Migration.Connections[cmd.Args().Get(0)]
-					if !ok {
-						return fmt.Errorf("connection '%s' not found", cmd.Args().Get(0))
-					}
-
-					compare, ok := cfg.Migration.Connections[cmd.Args().Get(1)]
-					if !ok {
-						return fmt.Errorf("connection '%s' not found", cmd.Args().Get(1))
-					}
-
-					if cmd.NArg() == 3 {
-						t.SetHeaders("NO", "SCHEMA", strings.ToUpper(cmd.Args().Get(0)), strings.ToUpper(cmd.Args().Get(1)), "SYNC", "DIFF")
-
-						schema := cmd.Args().Get(2)
-						_, ok := source.Schemas[schema]
-						if !ok {
-							return fmt.Errorf("schema '%s' not found on %s", schema, cmd.Args().Get(0))
-						}
-
-						_, ok = compare.Schemas[schema]
-						if !ok {
-							return fmt.Errorf("schema '%s' not found on %s", schema, cmd.Args().Get(1))
-						}
-
-						report, err := cmdCompare.Report(cmd.Args().Get(0), cmd.Args().Get(1), schema)
-						if err != nil {
-							config.ErrorColor.Println(err.Error())
-
-							return nil
-						}
-
-						sync := report.InSync
-						status := color.New(color.FgRed, color.Bold).Sprint("x")
-						if sync {
-							status = color.New(color.FgGreen).Sprint("v")
-						}
-
-						t.AddRow("1", schema, strconv.Itoa(int(report.Source)), strconv.Itoa(int(report.Target)), status, strconv.Itoa(report.Diff))
-						t.Render()
-
-						return nil
-					}
-
-					t.SetHeaders("NO", "SCHEMA", "FILE", strings.ToUpper(cmd.Args().Get(0)), strings.ToUpper(cmd.Args().Get(1)), "SYNC", "DIFF")
-					schemas := make([]string, 0, min(len(source.Schemas), len(compare.Schemas)))
-					for schema := range source.Schemas {
-						if _, ok := compare.Schemas[schema]; ok {
-							schemas = append(schemas, schema)
-						}
-					}
-
-					reports, err := cmdCompare.Reports(cmd.Args().Get(0), cmd.Args().Get(1), schemas)
-					if err != nil {
-						config.ErrorColor.Println(err.Error())
-
-						return nil
-					}
-
-					for i, report := range reports {
-						status := color.New(color.FgRed, color.Bold).Sprint("x")
-						if report.AtLatest {
-							status = color.New(color.FgGreen).Sprint("v")
-						}
-
-						t.AddRow(color.New(color.Bold).Sprint(i+1), schemas[i], strconv.Itoa(int(report.Latest)), strconv.Itoa(int(report.Source)), strconv.Itoa(int(report.Target)), status, strconv.Itoa(report.Diff))
-					}
-
-					t.Render()
-
-					return nil
-				},
-			},
-			{
-				Name:        "inspect",
-				Aliases:     []string{"d"},
-				Description: "inspect <table> <schema> <connection1> [<connection2> ... --dump]",
-				Usage:       "Inspect <table> on <schema> on <connection1> [<connection2> ... --dump]",
-				Flags: []cli.Flag{
-					&cli.BoolFlag{
-						Name:    "dump",
-						Aliases: []string{"d"},
-						Usage:   "print SQL to synchronize every target with the first connection",
-					},
-				},
-				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.NArg() < 3 {
-						return errors.New("not enough arguments. Usage: kmt inspect <table> <schema> <connection1> [<connection2> ... --dump]")
-					}
-
-					if cmd.Bool("dump") && cmd.NArg() < 4 {
-						return errors.New("dump requires at least two connections. Usage: kmt inspect <table> <schema> <connection1> <connection2> [<connection3> ...] --dump")
-					}
-
-					cmdInspect := command.NewInspect(cfg.Migration)
-
-					t := table.New(os.Stdout)
-					t.SetHeaderStyle(table.StyleBold)
-					t.SetLineStyle(table.StyleBrightBlack)
-					t.SetDividers(table.UnicodeRoundedDividers)
-
-					if cmd.NArg() == 3 {
-						columns := cmdInspect.Describe(cmd.Args().Get(0), cmd.Args().Get(1), cmd.Args().Get(2))
-
-						t.AddHeaders("NO", "NAME", "DATA TYPE", "NULL?", "DEFAULT")
-
-						number := 1
-						for k, v := range columns {
-							status := color.New(color.FgRed, color.Bold).Sprint("x")
-							if v.Nullable {
-								status = color.New(color.FgGreen).Sprint("v")
-							}
-
-							t.AddRow(color.New(color.Bold).Sprint(number), color.New(color.Bold).Sprint(k), v.DataType, status, v.DefaultValue)
-
-							number++
-						}
-
-						t.Render()
-
-						return nil
-					}
-
-					columns := cmdInspect.Compare(cmd.Args().Get(0), cmd.Args().Get(1), cmd.Args().Slice()[2:]...)
-					args := cmd.Args().Slice()
-					dbs := args[2:]
-					headers := []string{"NO", "NAME"}
-					subHeaders := []string{"NO", "NAME"}
-					colSpans := []int{1, 1}
-
-					for _, db := range dbs {
-						headers = append(headers, strings.ToUpper(db))
-						subHeaders = append(subHeaders, "DATA TYPE", "NULL?", "DEFAULT")
-						colSpans = append(colSpans, 3)
-					}
-
-					t.SetHeaders(headers...)
-					t.AddHeaders(subHeaders...)
-					t.SetHeaderColSpans(0, colSpans...)
-					t.SetAutoMergeHeaders(true)
-
-					number := 1
-					for columnName, compare := range columns {
-						num := color.New(color.Bold).Sprint(number)
-						name := columnName
-						row := []string{num, name}
-
-						var (
-							first     *db.Column
-							different bool
-						)
-
-						for _, dbName := range dbs {
-							col := compare.Tables[dbName]
-							if col == nil {
-								col = &db.Column{
-									DataType:     color.New(color.FgRed, color.Bold).Sprint("x"),
-									DefaultValue: color.New(color.FgRed, color.Bold).Sprint("x"),
-								}
-							}
-
-							if first == nil {
-								first = col
-							}
-
-							if first.DataType != col.DataType ||
-								first.Nullable != col.Nullable ||
-								first.DefaultValue != col.DefaultValue {
-								different = true
-							}
-
-							status := color.New(color.FgRed, color.Bold).Sprint("x")
-							if col.Nullable {
-								status = color.New(color.FgGreen).Sprint("v")
-							}
-
-							row = append(row, col.DataType, status, col.DefaultValue)
-						}
-
-						if different {
-							row[0] = color.New(color.FgRed, color.Bold).Sprint(number)
-							row[1] = color.New(color.FgRed, color.Bold).Sprint(columnName)
-						}
-
-						t.AddRow(row...)
-
-						number++
-					}
-
-					t.Render()
-
-					if cmd.Bool("dump") {
-						reference := dbs[0]
-						for _, target := range dbs[1:] {
-							var sql string
-							for columnName, compare := range columns {
-								ref := compare.Tables[reference]
-								dst := compare.Tables[target]
-								if ref != nil && dst == nil {
-									if sql == "" {
-										sql = fmt.Sprintf("ALTER TABLE %s.%s\n", cmd.Args().Get(1), cmd.Args().Get(0))
-									}
-
-									var nullable string
-									if !ref.Nullable {
-										nullable = " NOT NULL"
-									}
-
-									var defaultValue string
-									if ref.DefaultValue != "" {
-										defaultValue = fmt.Sprintf(" DEFAULT %s", ref.DefaultValue)
-									}
-
-									sql += fmt.Sprintf(db.ADD_COLUMN, columnName, ref.DataType, nullable, defaultValue)
-								}
-
-								if ref == nil && dst != nil {
-									if sql == "" {
-										sql = fmt.Sprintf("ALTER TABLE %s.%s\n", cmd.Args().Get(1), cmd.Args().Get(0))
-									}
-
-									sql += fmt.Sprintf(db.REMOVE_COLUMN, columnName)
-								}
-
-								if ref != nil && dst != nil {
-									if ref.DataType != dst.DataType {
-										if sql == "" {
-											sql = fmt.Sprintf("ALTER TABLE %s.%s\n", cmd.Args().Get(1), cmd.Args().Get(0))
-										}
-
-										sql += fmt.Sprintf(db.ALTER_COLUMN_TYPE, columnName, ref.DataType)
-									}
-
-									if ref.Nullable != dst.Nullable {
-										if sql == "" {
-											sql = fmt.Sprintf("ALTER TABLE %s.%s\n", cmd.Args().Get(1), cmd.Args().Get(0))
-										}
-
-										nullableSql := fmt.Sprintf(db.ALTER_COLUMN_SET_NOT_NULL, columnName)
-										if ref.Nullable {
-											nullableSql = fmt.Sprintf(db.ALTER_COLUMN_DROP_NOT_NULL, columnName)
-										}
-
-										sql += nullableSql
-									}
-
-									if ref.DefaultValue != dst.DefaultValue {
-										if sql == "" {
-											sql = fmt.Sprintf("ALTER TABLE %s.%s\n", cmd.Args().Get(1), cmd.Args().Get(0))
-										}
-
-										defaultSql := fmt.Sprintf(db.ALTER_COLUMN_SET_DEFAULT, columnName, ref.DefaultValue)
-										if ref.DefaultValue == "" {
-											defaultSql = fmt.Sprintf(db.ALTER_COLUMN_DROP_DEFAULT, columnName)
-										}
-
-										sql += defaultSql
-									}
-								}
-							}
-
-							if sql != "" {
-								color.New(color.FgYellow, color.Bold).Printf(
-									"\n-- Sync %s -> %s\n",
-									reference,
-									target,
-								)
-
-								color.New(color.FgGreen).Println(sql)
-
-								continue
-							}
-
-							color.New(color.FgYellow, color.Bold).Printf(
-								"\n-- Sync %s -> %s: no changes\n",
-								reference,
-								target,
-							)
-						}
-					}
-
-					return nil
+					return cmdGenerate.CallContext(ctx, connection, cmd.Args().First(), scope)
 				},
 			},
 			{
@@ -699,7 +275,7 @@ func main() {
 				Description: "test",
 				Usage:       "Test kmt configuration",
 				Action: func(ctx context.Context, cmd *cli.Command) error {
-					return command.NewTest(cfg.Migration).Call()
+					return command.NewTest(cfg).Call()
 				},
 			},
 			{
@@ -729,7 +305,101 @@ func main() {
 		},
 	}
 
-	if err := app.Run(context.Background(), os.Args); err != nil {
-		log.Fatal(err)
+	app.Commands = append(app.Commands, migrationReportCommands(func() *config.Migration { return cfg })...)
+	for _, entry := range app.Commands {
+		action := entry.Action
+		entry.Action = func(ctx context.Context, cmd *cli.Command) error {
+			if err := validateCommandArguments(cmd); err != nil {
+				return err
+			}
+
+			switch cmd.Name {
+			case "help", "about", "upgrade", "compare", "inspect":
+				return action(ctx, cmd)
+			}
+
+			var err error
+			cfg, err = load()
+			if err != nil {
+				return err
+			}
+
+			return action(ctx, cmd)
+		}
 	}
+
+	return app
+}
+
+func fromFlag() *cli.StringFlag {
+	return &cli.StringFlag{Name: "from", Usage: "Source connection", OnlyOnce: true}
+}
+
+func validateCommandArguments(cmd *cli.Command) error {
+	minimum, maximum := 0, 0
+	switch cmd.Name {
+	case "generate", "validate":
+		maximum = 1
+	case "version", "plan", "diff":
+		minimum, maximum = 1, 2
+	case "sync", "make", "up", "down", "drop", "clean", "create":
+		minimum, maximum = 2, 2
+	case "rollback", "run", "set", "migrate":
+		minimum, maximum = 3, 3
+	case "compare", "inspect":
+		return nil
+	}
+
+	if cmd.NArg() < minimum || cmd.NArg() > maximum {
+		usage := cmd.Description
+		if usage == "" {
+			usage = cmd.Name
+		}
+
+		return fmt.Errorf("usage: kmt %s", usage)
+	}
+
+	for _, arg := range cmd.Args().Slice() {
+		if strings.TrimSpace(arg) == "" {
+			return fmt.Errorf("%s requires non-empty arguments", cmd.Name)
+		}
+	}
+
+	if cmd.IsSet("from") || cmd.Name == "generate" || cmd.Name == "make" {
+		if strings.TrimSpace(cmd.String("from")) == "" {
+			return errors.New("--from requires one source connection")
+		}
+	}
+
+	if cmd.IsSet("exclude") && (strings.TrimSpace(cmd.String("exclude")) == "" || cmd.IsSet("from")) {
+		return errors.New("--exclude requires a connection and cannot be combined with --from")
+	}
+
+	return validateReportFlags(cmd)
+}
+
+func generateScope(cmd *cli.Command) *command.GenerateScope {
+	return &command.GenerateScope{
+		Tables:            parseFlagList(cmd.String("table")),
+		Enums:             parseFlagList(cmd.String("enum")),
+		Functions:         parseFlagList(cmd.String("function")),
+		Views:             parseFlagList(cmd.String("view")),
+		MaterializedViews: parseFlagList(cmd.String("mview")),
+		IncludeData:       cmd.Bool("include-data"),
+	}
+}
+
+func runFrom(ctx context.Context, cmd *cli.Command, cfg *config.Migration, target, schema, from string, cluster bool) error {
+	rows, err := command.ApplyFrom(ctx, cfg, target, schema, from, cluster)
+	if err != nil {
+		return err
+	}
+
+	for _, row := range rows {
+		if _, err := fmt.Fprintf(cmd.Writer, "%s  %s  %s (source version %s)\n", row.Target, row.Schema, row.Status, formatVersion(row.Desired)); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
