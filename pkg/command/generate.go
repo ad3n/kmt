@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"maps"
 	"math"
@@ -23,6 +24,12 @@ import (
 
 	"github.com/briandowns/spinner"
 )
+
+var dataWriterPool = stdsync.Pool{
+	New: func() any {
+		return bufio.NewWriterSize(nil, 64*1024)
+	},
+}
 
 type (
 	GenerateScope struct {
@@ -352,6 +359,18 @@ func generateTable(ctx context.Context, table *db.Table, folder *os.Root, job *m
 	return result
 }
 
+func acquireDataWriter(dst io.Writer) *bufio.Writer {
+	writer := dataWriterPool.Get().(*bufio.Writer)
+	writer.Reset(dst)
+
+	return writer
+}
+
+func releaseDataWriter(writer *bufio.Writer) {
+	writer.Reset(nil)
+	dataWriterPool.Put(writer)
+}
+
 func dumpTableData(ctx context.Context, table *db.Table, name string, stage migrationStage) (_ *db.Ddl, err error) {
 	up, err := stage.open(".up.sql")
 	if err != nil {
@@ -369,8 +388,13 @@ func dumpTableData(ctx context.Context, table *db.Table, name string, stage migr
 		err = errors.Join(err, down.Close())
 	}()
 
-	upWriter := bufio.NewWriterSize(up, 64*1024)
-	downWriter := bufio.NewWriterSize(down, 64*1024)
+	upWriter := acquireDataWriter(up)
+	downWriter := acquireDataWriter(down)
+	defer func() {
+		releaseDataWriter(downWriter)
+		releaseDataWriter(upWriter)
+	}()
+
 	ddl, err := table.GenerateContext(ctx, name, upWriter, downWriter)
 	if err != nil {
 		return nil, err

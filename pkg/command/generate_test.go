@@ -357,3 +357,38 @@ func assertFileContent(t *testing.T, folder, name, want string) {
 		t.Fatalf("content of %s:\n%q\nwant:\n%q", name, content, want)
 	}
 }
+
+func TestGenerateInsertAcrossBufferBoundaries(t *testing.T) {
+	g, folder := newTestGenerator(t, false)
+	g.connection = sql.OpenDB(emptyDriver{query: func(string) (driver.Rows, error) {
+		return &fixtureRows{columns: []string{"key_column"}, values: []driver.Value{"id"}}, nil
+	}})
+	t.Cleanup(func() {
+		if err := g.connection.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	long := "INSERT INTO public.users VALUES ('a,b', '" + strings.Repeat("x", 150000) + "');\n"
+	short := "INSERT INTO public.users VALUES (2, 'hi');\n"
+	data := long + strings.Repeat(short, 2000) + "INSERT INTO public.users VALUES (3, 'a\n\nb');"
+	fixture := filepath.Join(t.TempDir(), "dump.sql")
+	if err := os.WriteFile(fixture, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("KMT_TEST_DUMP", fixture)
+	if err := os.WriteFile(g.config.PgDump, []byte("#!/bin/sh\nexec cat \"$KMT_TEST_DUMP\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	scope := &GenerateScope{Tables: []string{"users"}, IncludeData: true}
+	_, err := g.generateTablesInRoot(t.Context(), "source", "public", nil, openTestMigrationRoot(t, folder), 100, scope, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertFileContent(t, folder, "103_insert_public_users.up.sql", data+"\n")
+	assertFileContent(t, folder, "103_insert_public_users.down.sql", "DELETE FROM public.users WHERE id = 'a,b';\n"+
+		strings.Repeat("DELETE FROM public.users WHERE id = 2;\n", 2000)+"DELETE FROM public.users WHERE id = 3;\n")
+}

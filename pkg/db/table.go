@@ -2,6 +2,7 @@ package db
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -41,6 +42,13 @@ type (
 		db      *sql.DB
 		config  *config.Connection
 		command string
+	}
+
+	dumpInserts struct {
+		quote      byte
+		escapes    bool
+		continuing bool
+		seen       bool
 	}
 
 	dumpErrorOutput struct {
@@ -158,112 +166,78 @@ func (t *Table) GenerateContext(ctx context.Context, name string, insertUp, inse
 	reader := acquireDumpReader(stdout)
 	defer releaseDumpReader(reader)
 
-	line, readErr := readDumpLine(reader)
-	var skip bool
-	var hasInsert bool
-	var inInsert bool
-	var writeErr error
-	var quote byte
-	var escapes bool
-	for readErr == nil {
-		nextLine, nextErr := readDumpLine(reader)
-		if inInsert {
-			quote, escapes = insertQuoteState(line, quote, escapes)
-			inInsert = quote != 0 || !strings.HasSuffix(strings.TrimSpace(line), ");")
-			ending := "\n"
-			if inInsert {
-				ending = ""
+	var readErr, writeErr error
+	var pendingAlter []byte
+	var inserts dumpInserts
+	for {
+		var line []byte
+		line, readErr = readDumpBytes(reader)
+		if readErr != nil {
+			if len(pendingAlter) != 0 {
+				upScript.Write(pendingAlter)
+				upScript.WriteByte('\n')
 			}
 
-			writeErr = writeDumpStrings(insertUp, "\n", line, ending)
-
-			if writeErr != nil {
-				break
-			}
-
-			goto next
+			break
 		}
 
-		if t.skip(line) || skip {
-			skip = false
-
-			goto next
-		}
-
-		if t.insertScript(line) {
-			hasInsert = true
-			quote, escapes = insertQuoteState(line, 0, false)
-			inInsert = quote != 0 || !strings.HasSuffix(strings.TrimSpace(line), ");")
-			ending := "\n"
-			if inInsert {
-				ending = ""
-			}
-
-			writeErr = writeDumpStrings(insertUp, line, ending)
-
-			if writeErr != nil {
-				break
-			}
-
-			if primaryKey != "" {
-				writeErr = writeDumpStrings(insertDown, "DELETE FROM ", name, " WHERE ", primaryKey, " = ", t.keyValue(line, name, !inInsert), ";\n")
-				if writeErr != nil {
-					break
+		if len(pendingAlter) != 0 {
+			alter := pendingAlter
+			pendingAlter = pendingAlter[:0]
+			if bytes.Contains(line, []byte(ADD_CONSTRAINT)) {
+				target := &upReferenceScript
+				if bytes.Contains(line, []byte(FOREIGN_KEY)) {
+					target = &upForeignScript
 				}
+
+				target.Write(alter)
+				target.WriteByte('\n')
+				target.Write(line)
+				target.WriteByte('\n')
+
+				continue
 			}
 
-			goto next
+			upScript.Write(alter)
+			upScript.WriteByte('\n')
+		}
+
+		if inserts.continuing || bytes.HasPrefix(line, []byte(INSERT_INTO)) {
+			writeErr = inserts.write(line, name, primaryKey, insertUp, insertDown)
+			if writeErr != nil {
+				break
+			}
+
+			continue
+		}
+
+		if t.skip(line) {
+			continue
 		}
 
 		if t.downScript(line) {
+			target := &downScript
 			if t.downReferenceScript(line) {
+				target = &downReferenceScript
 				if t.downForeignkey(line) {
-					downForeignScript.WriteString(line)
-					downForeignScript.WriteString("\n")
-
-					goto next
+					target = &downForeignScript
 				}
-
-				downReferenceScript.WriteString(line)
-				downReferenceScript.WriteString("\n")
-
-				goto next
 			}
 
-			downScript.WriteString(line)
-			downScript.WriteString("\n")
+			target.Write(line)
+			target.WriteByte('\n')
 
-			goto next
+			continue
 		}
 
-		if t.referenceScript(line, nextLine) {
-			if t.foreignScript(nextLine) {
-				upForeignScript.WriteString(line)
-				upForeignScript.WriteString("\n")
-				upForeignScript.WriteString(nextLine)
-				upForeignScript.WriteString("\n")
+		if bytes.Contains(line, []byte(ALTER_TABLE)) {
+			pendingAlter = append(pendingAlter, line...)
 
-				skip = true
-
-				goto next
-			}
-
-			upReferenceScript.WriteString(line)
-			upReferenceScript.WriteString("\n")
-			upReferenceScript.WriteString(nextLine)
-			upReferenceScript.WriteString("\n")
-
-			skip = true
-
-			goto next
+			continue
 		}
 
-		upScript.WriteString(line)
-		upScript.WriteString("\n")
-
-	next:
-		line = nextLine
-		readErr = nextErr
+		upScript.Write(line)
+		upScript.WriteByte('\n')
 	}
 
 	if writeErr != nil || readErr != io.EOF {
@@ -290,12 +264,12 @@ func (t *Table) GenerateContext(ctx context.Context, name string, insertUp, inse
 		return nil, fmt.Errorf("pg_dump table %s: %w: %s", name, err, message)
 	}
 
-	if inInsert {
+	if inserts.continuing {
 		return nil, fmt.Errorf("pg_dump table %s: incomplete INSERT statement", name)
 	}
 
 	return &Ddl{
-		HasInsert: hasInsert,
+		HasInsert: inserts.seen,
 		Definition: &Migration{
 			UpScript:   ddlReplacer.Replace(upScript.String()),
 			DownScript: downScript.String(),
@@ -309,6 +283,60 @@ func (t *Table) GenerateContext(ctx context.Context, name string, insertUp, inse
 			DownScript: downForeignScript.String(),
 		},
 	}, nil
+}
+
+func (d *dumpInserts) write(line []byte, name, primaryKey string, up, down io.StringWriter) error {
+	first := !d.continuing
+	d.seen = true
+	d.quote, d.escapes = insertQuoteState(line, d.quote, d.escapes)
+	d.continuing = d.quote != 0 || !bytes.HasSuffix(bytes.TrimSpace(line), []byte(SQL_INSERT_INTO_CLOSE))
+	if !first {
+		if err := writeDumpStrings(up, "\n"); err != nil {
+			return err
+		}
+	}
+
+	if err := writeDumpBytes(up, line); err != nil {
+		return err
+	}
+
+	if !d.continuing {
+		if err := writeDumpStrings(up, "\n"); err != nil {
+			return err
+		}
+	}
+
+	if !first || primaryKey == "" || down == nil {
+		return nil
+	}
+
+	if err := writeDumpStrings(down, "DELETE FROM ", name, " WHERE ", primaryKey, " = "); err != nil {
+		return err
+	}
+
+	if err := writeDumpBytes(down, keyValue(line, name, !d.continuing)); err != nil {
+		return err
+	}
+
+	return writeDumpStrings(down, ";\n")
+}
+
+func writeDumpBytes(writer io.StringWriter, data []byte) error {
+	w, ok := writer.(*bufio.Writer)
+	if !ok {
+		return writeDumpStrings(writer, string(data))
+	}
+
+	n, err := w.Write(data)
+	if err != nil {
+		return err
+	}
+
+	if n != len(data) {
+		return io.ErrShortWrite
+	}
+
+	return nil
 }
 
 func writeDumpStrings(writer io.StringWriter, parts ...string) error {
@@ -342,15 +370,23 @@ func releaseDumpReader(reader *bufio.Reader) {
 	dumpReaderPool.Put(reader)
 }
 
-func readDumpLine(reader *bufio.Reader) (string, error) {
-	line, err := reader.ReadString('\n')
-	if len(line) > 0 && (err == nil || err == io.EOF) {
-		line = strings.TrimSuffix(line, "\n")
+func readDumpBytes(reader *bufio.Reader) ([]byte, error) {
+	line, err := reader.ReadSlice('\n')
+	if err == bufio.ErrBufferFull {
+		full := bytes.Clone(line)
+		for err == bufio.ErrBufferFull {
+			line, err = reader.ReadSlice('\n')
+			full = append(full, line...)
+		}
 
-		return line, nil
+		line = full
 	}
 
-	return "", err
+	if len(line) > 0 && (err == nil || err == io.EOF) {
+		return bytes.TrimSuffix(line, []byte("\n")), nil
+	}
+
+	return nil, err
 }
 
 func (t *Table) primaryKey(ctx context.Context, name string) (string, error) {
@@ -376,23 +412,23 @@ func (w *dumpErrorOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (Table) keyValue(line string, name string, between bool) string {
+func keyValue(line []byte, name string, between bool) []byte {
 	start, end, _ := strings.Cut(SQL_INSERT_INTO_START, "%s")
-	afterStart, startOK := strings.CutPrefix(line, start)
-	afterName, nameOK := strings.CutPrefix(afterStart, name)
-	afterEnd, endOK := strings.CutPrefix(afterName, end)
+	afterStart, startOK := bytes.CutPrefix(line, []byte(start))
+	afterName, nameOK := bytes.CutPrefix(afterStart, []byte(name))
+	afterEnd, endOK := bytes.CutPrefix(afterName, []byte(end))
 	if startOK && nameOK && endOK {
 		line = afterEnd
 	}
 
 	if between {
-		line = strings.TrimSuffix(line, SQL_INSERT_INTO_CLOSE)
+		line = bytes.TrimSuffix(line, []byte(SQL_INSERT_INTO_CLOSE))
 	}
 
 	return firstValue(line)
 }
 
-func firstValue(values string) string {
+func firstValue(values []byte) []byte {
 	inQuote := false
 	for i, r := range values {
 		switch r {
@@ -400,51 +436,39 @@ func firstValue(values string) string {
 			inQuote = !inQuote
 		case ',':
 			if !inQuote {
-				return strings.TrimSpace(values[:i])
+				return bytes.TrimSpace(values[:i])
 			}
 		}
 	}
 
-	return strings.TrimSpace(values)
+	return bytes.TrimSpace(values)
 }
 
-func (Table) skip(line string) bool {
-	return line == "" ||
-		strings.HasPrefix(line, "--") ||
-		strings.HasPrefix(line, "SET ") ||
-		strings.HasPrefix(line, "SELECT ") ||
-		strings.HasPrefix(line, "\\connect ") ||
-		strings.HasPrefix(line, "\\copy ") ||
-		strings.HasPrefix(line, "\\restrict ") ||
-		strings.HasPrefix(line, "\\setrestrict ") ||
-		strings.HasPrefix(line, "\\unrestrict ")
+func (Table) skip(line []byte) bool {
+	return len(line) == 0 ||
+		bytes.HasPrefix(line, []byte("--")) ||
+		bytes.HasPrefix(line, []byte("SET ")) ||
+		bytes.HasPrefix(line, []byte("SELECT ")) ||
+		bytes.HasPrefix(line, []byte("\\connect ")) ||
+		bytes.HasPrefix(line, []byte("\\copy ")) ||
+		bytes.HasPrefix(line, []byte("\\restrict ")) ||
+		bytes.HasPrefix(line, []byte("\\setrestrict ")) ||
+		bytes.HasPrefix(line, []byte("\\unrestrict "))
 }
 
-func (Table) downScript(line string) bool {
-	return strings.Contains(line, "DROP")
+func (Table) downScript(line []byte) bool {
+	return bytes.Contains(line, []byte("DROP"))
 }
 
-func (Table) downReferenceScript(line string) bool {
-	return reReference.MatchString(line)
+func (Table) downReferenceScript(line []byte) bool {
+	return reReference.Match(line)
 }
 
-func (Table) downForeignkey(line string) bool {
-	return reForeign.MatchString(line)
+func (Table) downForeignkey(line []byte) bool {
+	return reForeign.Match(line)
 }
 
-func (Table) foreignScript(line string) bool {
-	return strings.Contains(line, FOREIGN_KEY)
-}
-
-func (Table) referenceScript(line, nextLine string) bool {
-	return strings.Contains(line, ALTER_TABLE) && strings.Contains(nextLine, ADD_CONSTRAINT)
-}
-
-func (Table) insertScript(line string) bool {
-	return strings.HasPrefix(line, INSERT_INTO)
-}
-
-func insertQuoteState(line string, quote byte, escapes bool) (byte, bool) {
+func insertQuoteState(line []byte, quote byte, escapes bool) (byte, bool) {
 	for i := 0; i < len(line); i++ {
 		c := line[i]
 		if quote == 0 {
@@ -464,7 +488,16 @@ func insertQuoteState(line string, quote byte, escapes bool) (byte, bool) {
 		}
 
 		if c != quote {
-			continue
+			if escapes || len(line)-i < 64 {
+				continue
+			}
+
+			offset := bytes.IndexByte(line[i:], quote)
+			if offset < 0 {
+				return quote, escapes
+			}
+
+			i += offset
 		}
 
 		if i+1 < len(line) && line[i+1] == quote {
