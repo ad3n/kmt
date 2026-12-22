@@ -330,6 +330,7 @@ func newApp(load configLoader) *cli.Command {
 	}
 
 	app.Commands = append(app.Commands, aiCommand(), mcpCommand(load))
+	app.Commands = append(app.Commands, analysisCommands(load)...)
 
 	return app
 }

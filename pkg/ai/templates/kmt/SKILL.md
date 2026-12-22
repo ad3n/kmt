@@ -28,3 +28,7 @@ Use authorized targets and read-only credentials where possible. Prefer JSON and
 - Reverse engineering writes files. Limit the scope with `kmt generate <schema> --from <source> --table <table>`. Omitting the schema can affect all configured schemas. Check for configured with_data exports before generating. Only export rows with explicit authorization.
 - Before modifying a database, confirm the exact operation, target, schema, scope and rollback plan with the user. Never infer approval from a request to inspect, plan or generate files. This includes up, down, run, migrate, set, clean, rollback, drop, make, sync and direct SQL.
 - For cluster operations review every member, exclusions and source version. Stop on errors or unexpected drift and report partial progress. Never clear dirty state or force a version automatically.
+
+## Local review tools
+
+For KMT 3.4 or newer, use `kmt analyze <schema> --format json` for statement counts and `kmt lint <schema> --format json` for syntax and pair findings. Lint exits 1 for findings. Neither executes SQL. With permission, `kmt context <connection> <schema> --table <table> --format json` reads catalog metadata. Defaults and definitions can contain sensitive literals.

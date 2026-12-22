@@ -1,0 +1,107 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/ad3n/kmt/v3/pkg/command"
+	"github.com/ad3n/kmt/v3/pkg/config"
+	"github.com/urfave/cli/v3"
+)
+
+func analysisCommands(load configLoader) []*cli.Command {
+	return []*cli.Command{
+		analysisCommand(load, "context", "Show configured PostgreSQL schema metadata", "<connection> <schema>", 2, &cli.StringFlag{Name: "table", OnlyOnce: true}),
+		analysisCommand(load, "analyze", "Summarize local migration statements", "<schema>", 1),
+		analysisCommand(load, "lint", "Check migration pairs and PostgreSQL syntax", "<schema>", 1),
+	}
+}
+
+func analysisCommand(load configLoader, name, usage, args string, count int, flags ...cli.Flag) *cli.Command {
+	run := withConfig(load, showAnalysis)
+
+	return &cli.Command{
+		Name: name, Usage: usage, ArgsUsage: args,
+		Flags: append([]cli.Flag{formatFlag()}, flags...),
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			if cmd.NArg() != count || slices.ContainsFunc(cmd.Args().Slice(), func(s string) bool { return strings.TrimSpace(s) == "" }) {
+				return fmt.Errorf("usage: kmt %s %s", name, args)
+			}
+
+			if cmd.String("format") != "text" && cmd.String("format") != "json" {
+				return errors.New("expected --format text or json")
+			}
+
+			if cmd.IsSet("table") && strings.TrimSpace(cmd.String("table")) == "" {
+				return errors.New("--table requires a name")
+			}
+
+			return run(ctx, cmd)
+		},
+	}
+}
+
+func showAnalysis(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
+	jsonFormat := cmd.String("format") == "json"
+	var out strings.Builder
+	if cmd.Name == "context" {
+		objects, err := command.SchemaContext(ctx, cfg, cmd.Args().First(), cmd.Args().Get(1), cmd.String("table"))
+		if err != nil {
+			return err
+		}
+
+		if jsonFormat {
+			return writeJSON(cmd.Writer, objects)
+		}
+
+		for _, obj := range objects {
+			fmt.Fprintf(&out, "%s  %s  %s  %s\n", obj.Kind, obj.Table, obj.Name, describeObject(&obj))
+		}
+
+		_, err = io.WriteString(cmd.Writer, out.String())
+
+		return err
+	}
+
+	report, err := command.AnalyzeMigrations(ctx, cfg.Folder, cmd.Args().First())
+	if err != nil {
+		return err
+	}
+
+	if jsonFormat {
+		if cmd.Name == "analyze" {
+			return writeJSON(cmd.Writer, report)
+		}
+
+		err = writeJSON(cmd.Writer, report.Findings)
+	}
+
+	if !jsonFormat {
+		if cmd.Name == "analyze" {
+			for _, file := range report.Files {
+				fmt.Fprintf(&out, "%s  %d bytes  %d statements  %v\n", file.Name, file.Bytes, file.Statements, file.Kinds)
+			}
+		}
+
+		for _, finding := range report.Findings {
+			fmt.Fprintf(&out, "%s/%s  %s\n", finding.Schema, finding.File, finding.Message)
+		}
+
+		fmt.Fprintf(&out, "%d SQL files, %d findings\n", len(report.Files), len(report.Findings))
+		_, err = io.WriteString(cmd.Writer, out.String())
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if cmd.Name == "lint" && len(report.Findings) > 0 {
+		return cli.Exit("migration lint found problems", 1)
+	}
+
+	return nil
+}
