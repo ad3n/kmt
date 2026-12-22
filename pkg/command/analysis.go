@@ -101,12 +101,16 @@ func readSQL(dir *os.Root, name string) (data []byte, err error) {
 	return data[:n], nil
 }
 
+func validSQLText(data []byte) bool {
+	return utf8.Valid(data) && bytes.IndexByte(data, 0) < 0
+}
+
 func parseSQL(ctx context.Context, data []byte, lint bool) ([]*pg.RawStmt, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
 
-	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+	if !validSQLText(data) {
 		return nil, "invalid_encoding", nil
 	}
 
@@ -190,6 +194,24 @@ func analyzeMigrations(ctx context.Context, folder, schema string, lint bool) (r
 			return report, err
 		}
 
+		row := SQLFile{
+			Name: file.Name, Direction: string(file.Direction), Version: file.Version, Bytes: len(data),
+		}
+		if !lint {
+			if err := ctx.Err(); err != nil {
+				return report, err
+			}
+
+			if count := plainInsertCount(data); count > 0 {
+				row.Kinds = map[string]int{"insert_stmt": count}
+				row.Statements = count
+				row.Risks = []RiskFinding{}
+				report.Files = append(report.Files, row)
+
+				continue
+			}
+		}
+
 		statements, code, err := parseSQL(ctx, data, lint)
 		if err != nil {
 			return report, err
@@ -208,16 +230,14 @@ func analyzeMigrations(ctx context.Context, folder, schema string, lint bool) (r
 		}
 
 		if lint {
-			report.Files = append(report.Files, SQLFile{Name: file.Name, Direction: string(file.Direction), Version: file.Version, Bytes: len(data)})
+			report.Files = append(report.Files, row)
 
 			continue
 		}
 
-		row := SQLFile{
-			Risks: statementRisks(file.Name, statements),
-			Name:  file.Name, Direction: string(file.Direction), Version: file.Version,
-			Bytes: len(data), Statements: len(statements), Kinds: make(map[string]int),
-		}
+		row.Risks = statementRisks(file.Name, statements)
+		row.Statements = len(statements)
+		row.Kinds = make(map[string]int)
 		for _, stmt := range statements {
 			node := stmt.Stmt.ProtoReflect()
 			field := node.WhichOneof(node.Descriptor().Oneofs().Get(0))

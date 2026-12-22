@@ -130,3 +130,60 @@ func TestSQLSizeLimit(t *testing.T) {
 		t.Fatalf("expected size error, got %v", err)
 	}
 }
+
+func TestAnalyzeInsertBatches(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sql     string
+		risk    string
+		finding string
+		inserts int
+	}{
+		{"batch", "INSERT INTO t VALUES (1);\ninsert into t values (2);", "", "", 2},
+		{"quoted", " \tINSERT INTO t VALUES ('a;b');\r\ninsert into t values ($q$; DROP TABLE t;$q$);;", "", "", 2},
+		{"multiline", "InSeRt\nINTO t VALUES (1),\n(2) ON CONFLICT DO NOTHING RETURNING *", "", "", 1},
+		{"mixed", "INSERT INTO t VALUES (1); DROP TABLE t;", "drop", "", 1},
+		{"cte", "INSERT INTO t VALUES (1); WITH gone AS (DELETE FROM t RETURNING *) INSERT INTO x SELECT * FROM gone;", "delete_all", "", 2},
+		{"comment", "INSERT INTO t VALUES (1); /* INSERT INTO x */ TRUNCATE t;", "truncate", "", 1},
+		{"invalid", "INSERT INTO t VALUES (1); INSERT INTO t VALUES (", "", "invalid_sql", 0},
+		{"nul", "INSERT INTO t VALUES (1);\x00DROP TABLE t;", "", "invalid_encoding", 0},
+		{"encoding", "INSERT INTO t VALUES ('\xff');", "", "invalid_encoding", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			folder := analysisFixture(t, map[string]string{"1_x.up.sql": tc.sql, "1_x.down.sql": "SELECT 1;"})
+			report, err := AnalyzeMigrations(t.Context(), folder, "public")
+			if err != nil || len(report.Files) != 2 {
+				t.Fatalf("analysis: %v %v", report, err)
+			}
+
+			row := report.Files[1]
+			if row.Kinds["insert_stmt"] != tc.inserts || row.Bytes != len(tc.sql) || row.Kinds == nil || row.Risks == nil {
+				t.Fatalf("unexpected file: %+v", row)
+			}
+
+			if tc.finding != "" {
+				if len(report.Findings) != 1 || report.Findings[0].Code != tc.finding || row.Statements != 0 || len(row.Risks) != 0 {
+					t.Fatalf("unexpected invalid input result: %+v", report)
+				}
+
+				return
+			}
+
+			if len(report.Findings) != 0 {
+				t.Fatal(report.Findings)
+			}
+
+			if tc.risk != "" {
+				if row.Statements != 2 || len(row.Risks) != 1 || row.Risks[0].Code != tc.risk || row.Risks[0].Statement != 2 {
+					t.Fatalf("unexpected risks: %+v", row)
+				}
+
+				return
+			}
+
+			if row.Statements != tc.inserts || len(row.Kinds) != 1 || len(row.Risks) != 0 {
+				t.Fatalf("unexpected insert summary: %+v", row)
+			}
+		})
+	}
+}
