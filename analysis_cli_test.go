@@ -79,3 +79,25 @@ func TestRiskCheckExitCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyzeCountsRisks(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "public"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, sql := range map[string]string{"1_x.up.sql": "SELECT 1;", "1_x.down.sql": "DROP TABLE x;"} {
+		if err := os.WriteFile(filepath.Join(dir, "public", name), []byte(sql), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	app := newApp(func() (*config.Migration, error) {
+		return &config.Migration{Folder: dir}, nil
+	})
+	var output bytes.Buffer
+	app.Writer = &output
+	if err := app.Run(t.Context(), []string{"kmt", "analyze", "public"}); err != nil || !strings.Contains(output.String(), "2 SQL files, 1 finding") {
+		t.Fatalf("%v %s", err, output.String())
+	}
+}

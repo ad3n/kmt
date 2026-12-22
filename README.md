@@ -25,7 +25,7 @@ Manage PostgreSQL migrations across connections, schemas, and clusters.
 Install KMT v3 from the release tag once it is published.
 
 ```sh
-go install github.com/ad3n/kmt/v3@v3.5.1
+go install github.com/ad3n/kmt/v3@v3.5.2
 kmt help
 ```
 
@@ -231,7 +231,8 @@ scripts use `analyze`.
 - High severity includes object and column drops, truncation, type changes, unfiltered updates or deletes, and COPY PROGRAM.
 - Review findings cover table locks, index builds, integrity changes, procedural SQL and other data changes.
 - `--check` exits 1 for high severity, invalid migration pairs, invalid pending SQL, dirty state or missing local versions. Operational errors take precedence and exit 2. Read each plan's status and error even when partial results are available.
-- Rules inspect top-level statements. They cannot predict row counts, evaluate predicates, or detect every effect inside functions, CTEs or dynamic SQL. A clean report never authorizes execution. Run checks separately in CI before applying changes.
+- Unclassified statements produce an unknown finding. `--strict` implies `--check` and also blocks review and unknown findings. MCP accepts `strict: true`. The report fails if migration file identity, size, mode or modification time changes during planning and analysis.
+- Rules inspect top-level statements, CTEs, EXPLAIN, PREPARE and CREATE TABLE AS. They cannot predict row counts, evaluate predicates, or detect every effect inside functions, CTEs or dynamic SQL. A clean report never authorizes execution. Run checks separately in CI before applying changes.
 
 ### Integration references
 

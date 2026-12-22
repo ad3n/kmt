@@ -1,10 +1,16 @@
 package command
 
 import (
+	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ad3n/kmt/v3/pkg/config"
+	"github.com/ad3n/kmt/v3/pkg/db"
 )
 
 func TestRiskRules(t *testing.T) {
@@ -20,7 +26,7 @@ func TestRiskRules(t *testing.T) {
 	TRUNCATE t;
 	DROP TABLE t;
 	`
-	stmts, code := parseSQL([]byte(sql))
+	stmts, code := decodeSQL([]byte(sql))
 	if code != "" {
 		t.Fatal(code)
 	}
@@ -54,7 +60,17 @@ func TestRiskUsesPendingFilesPerTarget(t *testing.T) {
 		{Target: "e", Status: "missing_local_version"},
 		{Target: "f", Status: "pending", Files: []string{"3_x.up.sql"}},
 	}
-	rows, err := assessPlans(t.Context(), folder, "public", plans)
+	dir, err := config.OpenSchemaRoot(folder, "public")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := dir.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	rows, err := assessPlans(t.Context(), dir, nil, plans, false)
 	if err != nil || len(rows) != len(plans) {
 		t.Fatalf("risk reports: %v, %v", rows, err)
 	}
@@ -72,5 +88,49 @@ func TestRiskUsesPendingFilesPerTarget(t *testing.T) {
 	body, err := json.Marshal(rows)
 	if err != nil || strings.Contains(string(body), "private_fixture") {
 		t.Fatal("unexpected SQL disclosure")
+	}
+}
+
+func TestNestedRisks(t *testing.T) {
+	stmts, code := decodeSQL([]byte("DROP OWNED BY a; DROP TABLESPACE b; WITH gone AS (DELETE FROM x RETURNING *) SELECT * FROM gone; EXPLAIN ANALYZE UPDATE x SET a=1; MERGE INTO a USING b ON a.id=b.id WHEN MATCHED THEN DELETE; VACUUM;"))
+	if code != "" {
+		t.Fatal(code)
+	}
+
+	findings := statementRisks("file", stmts)
+	var codes []string
+	for _, f := range findings {
+		codes = append(codes, f.Code)
+	}
+
+	if !slices.Equal(codes, []string{"drop", "drop", "delete_all", "update_all", "merge_delete", "unclassified"}) {
+		t.Fatal(findings)
+	}
+}
+
+func TestRiskSnapshotAndStrict(t *testing.T) {
+	cfg := planFixture(t)
+	cfg.Folder = analysisFixture(t, map[string]string{"1_x.up.sql": "VACUUM;", "1_x.down.sql": "SELECT 1;"})
+	opts := PlanOptions{Target: "staging", Schema: "public"}
+	mutate := false
+	read := func(context.Context, *config.Connection, string) (db.MigrationState, error) {
+		if mutate {
+			if err := os.WriteFile(filepath.Join(cfg.Folder, "public", "1_x.up.sql"), []byte("SELECT 1;"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return db.MigrationState{}, nil
+	}
+	for _, strict := range []bool{false, true} {
+		rows, err := migrationRisks(t.Context(), cfg, opts, strict, read)
+		if err != nil || len(rows) != 1 || rows[0].Blocked != strict {
+			t.Fatalf("%v %v", rows, err)
+		}
+	}
+
+	mutate = true
+	if _, err := migrationRisks(t.Context(), cfg, opts, false, read); err == nil || !strings.Contains(err.Error(), "snapshot changed") {
+		t.Fatalf("expected snapshot error, got %v", err)
 	}
 }

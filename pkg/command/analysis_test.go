@@ -93,3 +93,12 @@ func TestReportSchemaIsolation(t *testing.T) {
 		t.Fatal("analysis followed schema link")
 	}
 }
+
+func TestCanceledAnalysisWithoutFiles(t *testing.T) {
+	folder := analysisFixture(t, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := AnalyzeMigrations(ctx, folder, "public"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("unexpected result %v", err)
+	}
+}

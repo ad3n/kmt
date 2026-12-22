@@ -24,6 +24,7 @@ type (
 		Schema  string `json:"schema"`
 		From    string `json:"from,omitempty"`
 		Exclude string `json:"exclude,omitempty"`
+		Strict  bool   `json:"strict,omitempty"`
 	}
 
 	schemaInput struct {
@@ -70,7 +71,7 @@ func register[T any](server *mcp.Server, name, description string, run func(cont
 			return nil, output{}, err
 		}
 
-		return nil, output{Results: rows}, nil
+		return nil, output{Results: rows}, ctx.Err()
 	})
 }
 
@@ -141,7 +142,7 @@ func New(cfg *config.Migration) *mcp.Server {
 	})
 
 	register(server, "risk", "Check pending up migrations and blocked targets without applying changes", func(ctx context.Context, in riskInput) (any, error) {
-		return command.MigrationRisks(ctx, cfg, command.PlanOptions{Target: in.Target, Schema: in.Schema, From: in.From, Exclude: in.Exclude})
+		return command.CheckMigrationRisks(ctx, cfg, command.PlanOptions{Target: in.Target, Schema: in.Schema, From: in.From, Exclude: in.Exclude}, in.Strict)
 	})
 
 	return server

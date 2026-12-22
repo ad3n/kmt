@@ -86,7 +86,17 @@ func readSQL(dir *os.Root, name string) (data []byte, err error) {
 	return data, nil
 }
 
-func parseSQL(data []byte) ([]*pg.RawStmt, string) {
+func parseSQL(ctx context.Context, data []byte) ([]*pg.RawStmt, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+
+	stmts, code := decodeSQL(data)
+
+	return stmts, code, ctx.Err()
+}
+
+func decodeSQL(data []byte) ([]*pg.RawStmt, string) {
 	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 		return nil, "invalid_encoding"
 	}
@@ -132,7 +142,11 @@ func AnalyzeMigrations(ctx context.Context, folder, schema string) (report Migra
 			return report, err
 		}
 
-		statements, code := parseSQL(data)
+		statements, code, err := parseSQL(ctx, data)
+		if err != nil {
+			return report, err
+		}
+
 		if code != "" {
 			message := "PostgreSQL parser rejected the SQL"
 			switch code {
@@ -159,5 +173,5 @@ func AnalyzeMigrations(ctx context.Context, folder, schema string) (report Migra
 		report.Files = append(report.Files, row)
 	}
 
-	return report, nil
+	return report, ctx.Err()
 }
