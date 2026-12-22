@@ -63,13 +63,13 @@ func TestReadOnlyTools(t *testing.T) {
 	}
 
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"kmt_diff", "kmt_list_connections", "kmt_list_schemas", "kmt_plan", "kmt_validate", "kmt_version"}) {
+	if !slices.Equal(names, []string{"kmt_analyze", "kmt_context", "kmt_diff", "kmt_lint", "kmt_list_connections", "kmt_list_schemas", "kmt_plan", "kmt_risk", "kmt_validate", "kmt_version"}) {
 		t.Fatalf("unexpected tools %v", names)
 	}
 
-	for _, name := range []string{"kmt_list_connections", "kmt_list_schemas", "kmt_validate"} {
+	for _, name := range []string{"kmt_list_connections", "kmt_list_schemas", "kmt_validate", "kmt_lint", "kmt_analyze"} {
 		args := map[string]string{}
-		if name == "kmt_validate" {
+		if name == "kmt_validate" || name == "kmt_analyze" || name == "kmt_lint" {
 			args["schema"] = "public"
 		}
 

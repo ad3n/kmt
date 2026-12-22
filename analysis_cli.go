@@ -17,6 +17,7 @@ func analysisCommands(load configLoader) []*cli.Command {
 	return []*cli.Command{
 		analysisCommand(load, "context", "Show configured PostgreSQL schema metadata", "<connection> <schema>", 2, &cli.StringFlag{Name: "table", OnlyOnce: true}),
 		analysisCommand(load, "analyze", "Summarize local migration statements", "<schema>", 1),
+		analysisCommand(load, "risk", "Review pending migrations and blocked targets", "<target> <schema>", 2, fromFlag(), &cli.StringFlag{Name: "exclude", OnlyOnce: true}, checkFlag()),
 		analysisCommand(load, "lint", "Check migration pairs and PostgreSQL syntax", "<schema>", 1),
 	}
 }
@@ -40,12 +41,33 @@ func analysisCommand(load configLoader, name, usage, args string, count int, fla
 				return errors.New("--table requires a name")
 			}
 
+			for _, key := range []string{"from", "exclude"} {
+				if cmd.IsSet(key) && strings.TrimSpace(cmd.String(key)) == "" {
+					return fmt.Errorf("--%s requires a connection", key)
+				}
+			}
+
+			if cmd.IsSet("from") && cmd.IsSet("exclude") {
+				return errors.New("choose either --from or --exclude")
+			}
+
 			return run(ctx, cmd)
 		},
 	}
 }
 
 func showAnalysis(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
+	if cmd.Name == "risk" {
+		rows, err := command.MigrationRisks(ctx, cfg, command.PlanOptions{
+			Target: cmd.Args().First(), Schema: cmd.Args().Get(1), From: cmd.String("from"), Exclude: cmd.String("exclude"),
+		})
+		if err != nil {
+			return err
+		}
+
+		return renderRisks(cmd, rows)
+	}
+
 	jsonFormat := cmd.String("format") == "json"
 	var out strings.Builder
 	if cmd.Name == "context" {
@@ -84,6 +106,7 @@ func showAnalysis(ctx context.Context, cmd *cli.Command, cfg *config.Migration) 
 		if cmd.Name == "analyze" {
 			for _, file := range report.Files {
 				fmt.Fprintf(&out, "%s  %d bytes  %d statements  %v\n", file.Name, file.Bytes, file.Statements, file.Kinds)
+				writeFindings(&out, file.Risks)
 			}
 		}
 
@@ -101,6 +124,52 @@ func showAnalysis(ctx context.Context, cmd *cli.Command, cfg *config.Migration) 
 
 	if cmd.Name == "lint" && len(report.Findings) > 0 {
 		return cli.Exit("migration lint found problems", 1)
+	}
+
+	return nil
+}
+
+func writeFindings(out *strings.Builder, findings []command.RiskFinding) {
+	for _, f := range findings {
+		fmt.Fprintf(out, "  %s  %s  %s  %s\n", f.Severity, f.File, f.Code, f.Message)
+	}
+}
+
+func renderRisks(cmd *cli.Command, rows []command.RiskReport) error {
+	var reportErr error
+	var out strings.Builder
+	blocked := false
+	for _, row := range rows {
+		p := row.Plan
+		blocked = blocked || row.Blocked
+		if p.Error != "" {
+			reportErr = errors.Join(reportErr, fmt.Errorf("%s.%s: %s", p.Target, p.Schema, p.Error))
+		}
+
+		if cmd.String("format") == "text" {
+			fmt.Fprintf(&out, "%s  %s  %s  %d pending  blocked=%t\n", p.Target, p.Schema, p.Status, len(p.Files), row.Blocked)
+			writeFindings(&out, row.Findings)
+		}
+	}
+
+	if cmd.String("format") == "json" {
+		if err := writeJSON(cmd.Writer, rows); err != nil {
+			return err
+		}
+	}
+
+	if out.Len() > 0 {
+		if _, err := io.WriteString(cmd.Writer, out.String()); err != nil {
+			return err
+		}
+	}
+
+	if reportErr != nil {
+		return reportErr
+	}
+
+	if blocked && cmd.Bool("check") {
+		return cli.Exit("migration risk check blocked", 1)
 	}
 
 	return nil

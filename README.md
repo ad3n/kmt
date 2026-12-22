@@ -25,7 +25,7 @@ Manage PostgreSQL migrations across connections, schemas, and clusters.
 Install KMT v3 from the release tag once it is published.
 
 ```sh
-go install github.com/ad3n/kmt/v3@v3.4.0
+go install github.com/ad3n/kmt/v3@v3.5.0
 kmt help
 ```
 
@@ -58,6 +58,12 @@ To build the current checkout, run `go build -o kmt .`.
 | `clean <connection> <schema>` | Recover a dirty migration. |
 | `drop <connection> <schema>` | Drop migrations for a connection and schema. |
 | `test` | Test the configuration. |
+| `context <connection> <schema> [--table <table>]` | Inspect PostgreSQL catalog metadata. |
+| `analyze <schema>` | Summarize local SQL files and risk findings. |
+| `lint <schema>` | Check migration pairs and PostgreSQL syntax. |
+| `risk <target> <schema> [--check]` | Assess pending migrations by target. |
+| `mcp serve` | Serve read-only tools over stdio. |
+| `mcp config <agent>` | Print the project MCP configuration snippet. |
 | `ai <command>` | Manage KMT skills for Claude Code, Codex, Gemini CLI and Cursor. |
 | `upgrade` | Upgrade the KMT binary. |
 | `about` | Show the installed version. |
@@ -180,7 +186,7 @@ KMT refuses to overwrite custom settings even with `--force`.
 registration. Without `--mcp`, skill management leaves MCP settings alone.
 
 Tools include `kmt_list_connections`, `kmt_list_schemas`, `kmt_validate`,
-`kmt_version`, `kmt_plan` and `kmt_diff`. Inspect per-target errors in results.
+`kmt_version`, `kmt_plan`, `kmt_diff`, `kmt_context`, `kmt_analyze`, `kmt_lint` and `kmt_risk`. Inspect per-target errors in results.
 
 ## Schema context and local SQL analysis
 
@@ -191,10 +197,33 @@ kmt lint public --format json
 ```
 
 - `context` reads catalog metadata for a configured connection and schema. It includes definitions and defaults, which can contain sensitive literals. It does not fetch table rows.
-- `analyze` summarizes statement kinds, counts and sizes for both directions and includes validation findings. It never emits raw SQL.
+- `analyze` summarizes risk findings, statement kinds, counts and sizes for both directions and includes validation findings. It never emits raw SQL.
 - `lint` checks file pairing, names, versions, PostgreSQL syntax, empty scripts and invalid text. It exits with 1 for findings and 2 for operational errors. `analyze` exits successfully when it can produce the report even with findings.
 
 Local checks use an embedded PostgreSQL parser without running SQL or connecting
 to a database. They accept regular UTF-8 SQL files up to 8 MiB each. The parser
 uses one grammar version. It cannot verify the destination server version,
 catalog dependencies, procedural code, psql commands or rollback correctness.
+
+## Preflight risk reports
+
+```sh
+kmt risk production public --format json
+kmt risk prod-cluster public --from staging --check --format json
+```
+
+Use `risk` with a configured target to inspect each member's pending up files.
+The plan reads migration state from PostgreSQL. As with `plan`, choose at most
+one of `--from` and `--exclude`. For a fully local review of up and down
+scripts use `analyze`.
+
+- High severity includes object and column drops, truncation, type changes, unfiltered updates or deletes, and COPY PROGRAM.
+- Review findings cover table locks, index builds, integrity changes, procedural SQL and other data changes.
+- `--check` exits 1 for high severity, invalid migration pairs, invalid pending SQL, dirty state or missing local versions. Operational errors take precedence and exit 2. Read each plan's status and error even when partial results are available.
+- Rules inspect top-level statements. They cannot predict row counts, evaluate predicates, or detect every effect inside functions, CTEs or dynamic SQL. A clean report never authorizes execution. Run checks separately in CI before applying changes.
+
+### Integration references
+
+- Secrets stay in the project's Kmtfile.yml. Only register trusted projects.
+- [Claude Code](https://code.claude.com/docs/en/mcp) and [Codex](https://developers.openai.com/codex/mcp/) describe project MCP registration and approval.
+- [Gemini CLI skills](https://geminicli.com/docs/cli/skills/) and [Cursor skills](https://cursor.com/docs/context/skills) describe skill discovery. See [Gemini CLI MCP](https://geminicli.com/docs/tools/mcp-server/) and [Cursor MCP](https://cursor.com/docs/context/mcp) for client setup.

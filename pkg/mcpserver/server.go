@@ -13,6 +13,19 @@ import (
 )
 
 type (
+	contextInput struct {
+		Connection string `json:"connection"`
+		Schema     string `json:"schema"`
+		Table      string `json:"table,omitempty"`
+	}
+
+	riskInput struct {
+		Target  string `json:"target"`
+		Schema  string `json:"schema"`
+		From    string `json:"from,omitempty"`
+		Exclude string `json:"exclude,omitempty"`
+	}
+
 	schemaInput struct {
 		Schema string `json:"schema"`
 	}
@@ -111,6 +124,24 @@ func New(cfg *config.Migration) *mcp.Server {
 		return command.DiffMigrations(ctx, cfg, command.DiffOptions{
 			Target: in.Target, Schema: in.Schema, From: in.From, Table: in.Table, Scope: in.Scope,
 		})
+	})
+
+	register(server, "context", "Read catalog metadata for a configured connection and schema, optionally filtered by table", func(ctx context.Context, in contextInput) (any, error) {
+		return command.SchemaContext(ctx, cfg, in.Connection, in.Schema, in.Table)
+	})
+
+	register(server, "analyze", "Summarize local migration statements and risks without returning SQL", func(ctx context.Context, in schemaInput) (any, error) {
+		return command.AnalyzeMigrations(ctx, cfg.Folder, in.Schema)
+	})
+
+	register(server, "lint", "Check file pairing and SQL syntax for local migrations", func(ctx context.Context, in schemaInput) (any, error) {
+		report, err := command.AnalyzeMigrations(ctx, cfg.Folder, in.Schema)
+
+		return report.Findings, err
+	})
+
+	register(server, "risk", "Check pending up migrations and blocked targets without applying changes", func(ctx context.Context, in riskInput) (any, error) {
+		return command.MigrationRisks(ctx, cfg, command.PlanOptions{Target: in.Target, Schema: in.Schema, From: in.From, Exclude: in.Exclude})
 	})
 
 	return server

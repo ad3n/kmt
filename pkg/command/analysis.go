@@ -30,6 +30,7 @@ type (
 		Kinds      map[string]int `json:"statement_types"`
 		Name       string         `json:"name"`
 		Direction  string         `json:"direction"`
+		Risks      []RiskFinding  `json:"risks"`
 		Version    uint           `json:"version"`
 		Bytes      int            `json:"bytes"`
 		Statements int            `json:"statements"`
@@ -168,7 +169,8 @@ func AnalyzeMigrations(ctx context.Context, folder, schema string) (report Migra
 		}
 
 		row := SQLFile{
-			Name: file.Name, Direction: string(file.Direction), Version: file.Version,
+			Risks: statementRisks(file.Name, statements),
+			Name:  file.Name, Direction: string(file.Direction), Version: file.Version,
 			Bytes: len(data), Statements: len(statements), Kinds: make(map[string]int),
 		}
 		for _, stmt := range statements {

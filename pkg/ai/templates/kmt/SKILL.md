@@ -32,3 +32,7 @@ Use authorized targets and read-only credentials where possible. Prefer JSON and
 ## Local review tools
 
 For KMT 3.4 or newer, use `kmt analyze <schema> --format json` for statement counts and `kmt lint <schema> --format json` for syntax and pair findings. Lint exits 1 for findings. Neither executes SQL. With permission, `kmt context <connection> <schema> --table <table> --format json` reads catalog metadata. Defaults and definitions can contain sensitive literals.
+
+For KMT 3.5 or newer, inspect pending up migrations with `kmt risk <target> <schema> --check --format json`. Use the same source or exclusion as the intended plan. Report high and review findings separately. Exit 1 means a blocked check. Never treat a clean check as authorization. Top-level rules can miss nested or dynamic effects.
+
+If a trusted KMT MCP server is already configured, prefer its read-only tools for the same scope. Discover connection aliases and schemas through kmt_list_connections and kmt_list_schemas. Check results for blocked plans and individual target errors. The MCP server cannot apply migrations.
