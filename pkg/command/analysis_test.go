@@ -73,3 +73,23 @@ func TestAnalysisScope(t *testing.T) {
 		t.Fatal("accepted a symlink")
 	}
 }
+
+func TestReportSchemaIsolation(t *testing.T) {
+	folder := t.TempDir()
+	external := analysisFixture(t, map[string]string{"1_x.up.sql": "SELECT 1;"})
+	if err := os.Symlink(filepath.Join(external, "public"), filepath.Join(folder, "linked")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ValidateMigrations(folder, []string{"linked"}); err == nil {
+		t.Fatal("validation followed schema link")
+	}
+
+	if _, err := loadMigrationSteps(folder, "linked"); err == nil {
+		t.Fatal("planning followed schema link")
+	}
+
+	if _, err := AnalyzeMigrations(t.Context(), folder, "linked"); err == nil {
+		t.Fatal("analysis followed schema link")
+	}
+}

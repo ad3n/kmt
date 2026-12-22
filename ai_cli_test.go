@@ -130,10 +130,19 @@ func TestMultiAgentDoctor(t *testing.T) {
 	t.Chdir(t.TempDir())
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
-	for _, name := range []string{"gemini", "cursor-agent", "kmt"} {
+	for _, name := range []string{"gemini", "cursor-agent"} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(executable, filepath.Join(bin, "kmt")); err != nil {
+		t.Fatal(err)
 	}
 
 	rows, err := runSkillCLI(t, "install", "--all")

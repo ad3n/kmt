@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -59,28 +58,6 @@ func SchemaContext(ctx context.Context, cfg *config.Migration, connection, schem
 	return objects, nil
 }
 
-func openAnalysisFolder(folder, schema string) (dir *os.Root, err error) {
-	if !validMigrationComponent(schema) || schema == ".." {
-		return nil, fmt.Errorf("invalid migration schema %q", schema)
-	}
-
-	base, err := os.OpenRoot(folder)
-	if err != nil {
-		return nil, err
-	}
-
-	dir, err = base.OpenRoot(schema)
-	if closeErr := base.Close(); closeErr != nil {
-		if dir != nil {
-			return nil, errors.Join(closeErr, dir.Close())
-		}
-
-		return nil, errors.Join(err, closeErr)
-	}
-
-	return dir, err
-}
-
 func readSQL(dir *os.Root, name string) (data []byte, err error) {
 	info, err := dir.Lstat(name)
 	if err != nil {
@@ -127,13 +104,13 @@ func parseSQL(data []byte) ([]*pg.RawStmt, string) {
 }
 
 func AnalyzeMigrations(ctx context.Context, folder, schema string) (report MigrationAnalysis, err error) {
-	dir, err := openAnalysisFolder(folder, schema)
+	dir, err := config.OpenSchemaRoot(folder, schema)
 	if err != nil {
 		return report, err
 	}
 	defer func() { err = errors.Join(err, dir.Close()) }()
 
-	files, err := config.ScanMigrationFiles(filepath.Join(folder, schema))
+	files, err := config.ScanMigrationRoot(dir)
 	if err != nil {
 		return report, err
 	}

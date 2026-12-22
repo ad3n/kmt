@@ -48,6 +48,10 @@ func aiAction(name, usage string) *cli.Command {
 		&cli.BoolFlag{Name: "dry-run", Usage: "Preview changes without writing files"},
 		&cli.BoolFlag{Name: "force", Usage: "Allow changes to locally edited KMT skills"},
 	)
+	if name == "install" || name == "update" {
+		cmd.Flags = append(cmd.Flags, &cli.BoolFlag{Name: "allow-downgrade", Usage: "Explicitly allow replacing a newer KMT skill"})
+	}
+
 	if name == "install" || name == "uninstall" {
 		cmd.Flags = append(cmd.Flags, &cli.BoolFlag{Name: "mcp", Usage: "Also manage the project MCP registration"})
 	}
@@ -70,8 +74,9 @@ func runAI(_ context.Context, cmd *cli.Command) error {
 	}
 
 	rows, err := ai.Run(cmd.Name, cmd.Args().Slice(), ai.Options{
-		MCP:    cmd.Bool("mcp"),
-		Global: cmd.Bool("global"), All: cmd.Bool("all"),
+		AllowDowngrade: cmd.Bool("allow-downgrade"),
+		MCP:            cmd.Bool("mcp"),
+		Global:         cmd.Bool("global"), All: cmd.Bool("all"),
 		DryRun: cmd.Bool("dry-run"), Force: cmd.Bool("force"),
 	})
 	if err != nil {

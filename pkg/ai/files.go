@@ -3,75 +3,237 @@ package ai
 import (
 	"crypto/rand"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
-
-	"github.com/ad3n/kmt/v3/pkg/config"
+	"strings"
 )
 
-func apply(root *os.Root, row Result) (err error) {
-	dir := filepath.Dir(row.Path)
-	if row.Action == "uninstall" {
-		if err := root.Remove(row.Path); err != nil {
+type (
+	localFile struct {
+		info fs.FileInfo
+		path string
+		body string
+	}
+
+	change struct {
+		localFile
+		content string
+		staged  string
+		backup  string
+	}
+
+	batch struct {
+		root    *os.Root
+		changes []change
+		dirs    []string
+	}
+)
+
+func inspectPath(root *os.Root, path string) (fs.FileInfo, error) {
+	part := ""
+	for _, name := range strings.Split(path, string(filepath.Separator)) {
+		part = filepath.Join(part, name)
+		info, err := root.Lstat(part)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		if part == path && info.Mode().IsRegular() {
+			return info, nil
+		}
+
+		if !info.IsDir() || part == path {
+			return nil, fmt.Errorf("unexpected file type or symlink at %s", part)
+		}
+	}
+
+	return nil, errors.New("invalid installation path")
+}
+
+func readLocal(root *os.Root, path string) (result localFile, err error) {
+	result.path = path
+	result.info, err = inspectPath(root, path)
+	if err != nil || result.info == nil {
+		return result, err
+	}
+
+	file, err := root.Open(path)
+	if err != nil {
+		return result, err
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
+
+	const limit = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return result, err
+	}
+
+	if len(data) > limit {
+		return result, fmt.Errorf("%s exceeds the 1 MiB agent settings limit", path)
+	}
+
+	result.body = string(data)
+
+	return result, nil
+}
+
+func (b *batch) add(file localFile, content string) {
+	b.changes = append(b.changes, change{localFile: file, content: content})
+}
+
+func (b *batch) prepare(c *change) error {
+	if c.content == "" {
+		return nil
+	}
+
+	dir := ""
+	for _, part := range strings.Split(filepath.Dir(c.path), string(filepath.Separator)) {
+		dir = filepath.Join(dir, part)
+		if dir == "." {
+			continue
+		}
+
+		err := b.root.Mkdir(dir, 0755)
+		if err == nil {
+			b.dirs = append(b.dirs, dir)
+
+			continue
+		}
+
+		if !errors.Is(err, os.ErrExist) {
 			return err
 		}
 
-		entries, err := fs.ReadDir(root.FS(), dir)
+		info, err := b.root.Lstat(dir)
 		if err != nil {
 			return err
 		}
 
-		if len(entries) == 0 {
-			return root.Remove(dir)
+		if !info.IsDir() {
+			return fmt.Errorf("unsafe installation directory %s", dir)
 		}
-
-		return nil
 	}
 
-	return publish(root, row, skill(config.VERSION_STRING))
+	path := filepath.Join(dir, ".kmt-"+rand.Text())
+	mode := fs.FileMode(0644)
+	if c.info != nil {
+		mode = c.info.Mode().Perm()
+	}
+
+	f, err := b.root.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+
+	c.staged = path
+	_, err = f.WriteString(c.content)
+
+	return errors.Join(err, f.Close())
 }
 
-func publish(root *os.Root, row Result, content string) (err error) {
-	dir := filepath.Dir(row.Path)
-	if err := root.MkdirAll(dir, 0755); err != nil {
-		return err
-	}
-
-	tmp := filepath.Join(dir, ".kmt-"+rand.Text())
-	file, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+func (b *batch) commit(c *change) error {
+	current, err := inspectPath(b.root, c.path)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if tmp != "" {
-			err = errors.Join(err, root.Remove(tmp))
+
+	if c.info == nil {
+		if current != nil {
+			return fmt.Errorf("%s already exists", c.path)
 		}
-	}()
 
-	_, writeErr := file.WriteString(content)
-	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return b.root.Link(c.staged, c.path)
+	}
+
+	if current == nil || !os.SameFile(current, c.info) || current.Size() != c.info.Size() || !current.ModTime().Equal(c.info.ModTime()) {
+		return fmt.Errorf("%s changed during installation", c.path)
+	}
+
+	backup := filepath.Join(filepath.Dir(c.path), ".kmt-backup-"+rand.Text())
+	if err := b.root.Link(c.path, backup); err != nil {
 		return err
 	}
 
-	if row.Action == "install" {
-		return root.Link(tmp, row.Path)
+	c.backup = backup
+	if c.content == "" {
+		return b.root.Remove(c.path)
 	}
 
-	status, version, err := inspect(root, row.Path)
-	if err != nil {
-		return err
+	return b.root.Rename(c.staged, c.path)
+}
+
+func (b *batch) finish(done int, failed bool) (err error) {
+	for i := len(b.changes) - 1; i >= 0; i-- {
+		c := b.changes[i]
+		if failed && i < done {
+			if c.backup != "" {
+				if restore := b.root.Rename(c.backup, c.path); restore != nil {
+					err = errors.Join(err, fmt.Errorf("restore %s from %s: %w", c.path, c.backup, restore))
+				}
+
+				continue
+			}
+
+			err = errors.Join(err, b.root.Remove(c.path))
+		}
+
+		if c.backup != "" {
+			err = errors.Join(err, b.root.Remove(c.backup))
+		}
+
+		if c.staged != "" {
+			err = errors.Join(err, b.root.Remove(c.staged))
+		}
 	}
 
-	if status != row.Status || version != row.Version {
-		return errors.New("skill changed during update")
+	if failed {
+		for i := len(b.dirs) - 1; i >= 0; i-- {
+			err = errors.Join(err, b.root.Remove(b.dirs[i]))
+		}
 	}
 
-	if err := root.Rename(tmp, row.Path); err != nil {
-		return err
+	return err
+}
+
+func (b *batch) run() (err error) {
+	done := 0
+	defer func() { err = errors.Join(err, b.finish(done, err != nil)) }()
+
+	for i := range b.changes {
+		if err := b.prepare(&b.changes[i]); err != nil {
+			return err
+		}
 	}
 
-	tmp = ""
+	for i := range b.changes {
+		c := &b.changes[i]
+		if err := b.commit(c); err != nil {
+			return err
+		}
+
+		if c.info != nil {
+			c.staged = ""
+		}
+
+		done++
+	}
 
 	return nil
+}
+
+func removeEmpty(root *os.Root, dir string) error {
+	entries, err := fs.ReadDir(root.FS(), dir)
+	if err != nil || len(entries) > 0 {
+		return err
+	}
+
+	return root.Remove(dir)
 }

@@ -2,6 +2,7 @@ package ai
 
 import (
 	"crypto/sha256"
+	"debug/buildinfo"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -13,9 +14,13 @@ import (
 	"strings"
 
 	"github.com/ad3n/kmt/v3/pkg/config"
+	"golang.org/x/mod/semver"
 )
 
-const marker = "\n<!-- managed by kmt ai "
+const (
+	marker       = "\n<!-- kmt-managed skill "
+	legacyMarker = "\n<!-- managed by kmt ai "
+)
 
 var (
 	//go:embed templates/kmt/SKILL.md
@@ -31,11 +36,12 @@ var (
 
 type (
 	Options struct {
-		MCP    bool
-		Global bool
-		All    bool
-		DryRun bool
-		Force  bool
+		AllowDowngrade bool
+		MCP            bool
+		Global         bool
+		All            bool
+		DryRun         bool
+		Force          bool
 	}
 
 	Result struct {
@@ -65,19 +71,58 @@ func detect(agent string) bool {
 	return false
 }
 
-func diagnose(row Result) []string {
+func binaryAdvice() string {
+	path, err := exec.LookPath("kmt")
+	if err != nil {
+		return "Add kmt to PATH so agents can run migration commands"
+	}
+
+	executable, err := os.Executable()
+	if err != nil {
+		return "Cannot determine running KMT executable"
+	}
+
+	current, err := os.Stat(executable)
+	if err != nil {
+		return "Cannot inspect running KMT executable"
+	}
+
+	installed, err := os.Stat(path)
+	if err != nil {
+		return "Cannot inspect KMT on PATH"
+	}
+
+	if os.SameFile(current, installed) {
+		return ""
+	}
+
+	info, err := buildinfo.ReadFile(path)
+	if err != nil || info.Path != "github.com/ad3n/kmt/v3" || !semver.IsValid(info.Main.Version) {
+		return "Cannot verify the version of the other kmt executable on PATH"
+	}
+
+	if semver.Compare(info.Main.Version, config.VERSION_STRING) < 0 {
+		return "Upgrade KMT on PATH from " + info.Main.Version + " to " + config.VERSION_STRING + " or later"
+	}
+
+	return ""
+}
+
+func diagnose(row Result, binary string) []string {
 	var advice []string
 	if !row.Detected {
 		advice = append(advice, "CLI not found on PATH, check your agent installation")
 	}
 
-	if _, err := exec.LookPath("kmt"); err != nil {
-		advice = append(advice, "Add kmt to PATH so agents can run migration commands")
+	if binary != "" {
+		advice = append(advice, binary)
 	}
 
 	switch row.Status {
 	case "missing":
 		advice = append(advice, "Install the skill in this scope")
+	case "newer":
+		advice = append(advice, "Upgrade KMT before refreshing this newer skill")
 	case "outdated":
 		advice = append(advice, "Run kmt ai update in this scope")
 	case "modified", "unmanaged":
@@ -162,28 +207,46 @@ func Run(operation string, names []string, opts Options) (results []Result, err 
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
 
+	changes := batch{root: root}
+	var binary string
+	if operation == "doctor" {
+		binary = binaryAdvice()
+	}
+
 	for i := range results {
 		row := &results[i]
-		row.Status, row.Version, err = inspect(root, row.Path)
+		file, err := readLocal(root, row.Path)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", row.Path, err)
 		}
 
+		row.Status, row.Version = skillStatus(file)
 		if operation == "doctor" {
-			row.Advice = diagnose(*row)
+			row.Advice = diagnose(*row, binary)
 
 			continue
+		}
+
+		if (operation == "install" || operation == "update") && semver.Compare(row.Version, config.VERSION_STRING) > 0 && !opts.AllowDowngrade {
+			return nil, fmt.Errorf("%s is newer (%s), use --allow-downgrade to replace it", row.Path, row.Version)
 		}
 
 		row.Action, err = action(operation, row.Status, opts.Force)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", row.Path, err)
 		}
+
+		switch row.Action {
+		case "uninstall":
+			changes.add(file, "")
+		case "install", "update":
+			changes.add(file, skill(config.VERSION_STRING))
+		}
 	}
 
 	if opts.MCP {
-		for _, skill := range results {
-			row, err := registration(root, skill.Agent, operation)
+		for _, item := range results {
+			row, err := changes.registration(item.Agent, operation)
 			if err != nil {
 				return nil, err
 			}
@@ -194,29 +257,27 @@ func Run(operation string, names []string, opts Options) (results []Result, err 
 		}
 	}
 
+	if !opts.DryRun {
+		if err := changes.run(); err != nil {
+			return nil, err
+		}
+	}
+
 	for i := range results {
 		row := &results[i]
-		if row.MCP && row.Action != "" && !opts.DryRun {
-			if err := applyRegistration(root, *row); err != nil {
-				return nil, fmt.Errorf("%s: %w", row.Path, err)
-			}
-
-			row.Status = "registered"
-			if row.Action == "uninstall" {
-				row.Status = "missing"
-			}
-
-			continue
-		}
-
-		if row.Action != "" && !opts.DryRun {
-			if err := apply(root, *row); err != nil {
-				return nil, fmt.Errorf("%s: %w", row.Path, err)
-			}
-
-			row.Status, row.Version = "installed", config.VERSION_STRING
-			if row.Action == "uninstall" {
+		if !opts.DryRun && row.Action != "" {
+			switch {
+			case row.Action == "uninstall":
 				row.Status, row.Version = "missing", ""
+				if !row.MCP {
+					if err := removeEmpty(root, filepath.Dir(row.Path)); err != nil {
+						return nil, err
+					}
+				}
+			case row.MCP:
+				row.Status = "registered"
+			default:
+				row.Status, row.Version = "installed", config.VERSION_STRING
 			}
 		}
 
@@ -261,42 +322,32 @@ func skill(version string) string {
 	return fmt.Sprintf("%s%s%s %x -->\n", template, marker, version, sha256.Sum256([]byte(template)))
 }
 
-func inspect(root *os.Root, path string) (string, string, error) {
-	part := ""
-	for _, name := range strings.Split(path, string(filepath.Separator)) {
-		part = filepath.Join(part, name)
-		info, err := root.Lstat(part)
-		if errors.Is(err, os.ErrNotExist) {
-			return "missing", "", nil
-		}
-
-		if err != nil {
-			return "", "", err
-		}
-
-		if (part != path && !info.IsDir()) || (part == path && !info.Mode().IsRegular()) {
-			return "", "", fmt.Errorf("unexpected file type or symlink at %s", part)
-		}
+func skillStatus(file localFile) (string, string) {
+	if file.info == nil {
+		return "missing", ""
 	}
 
-	data, err := root.ReadFile(path)
-	if err != nil {
-		return "", "", err
+	body, footer, ok := strings.Cut(file.body, marker)
+	if !ok {
+		body, footer, ok = strings.Cut(file.body, legacyMarker)
 	}
 
-	body, footer, ok := strings.Cut(string(data), marker)
 	version, _, valid := strings.Cut(footer, " ")
-	if !ok || !valid || !strings.HasPrefix(version, "v") || strings.Trim(version[1:], "0123456789.") != "" {
-		return "unmanaged", "", nil
+	if !ok || !valid || !semver.IsValid(version) {
+		return "unmanaged", ""
 	}
 
 	if footer != fmt.Sprintf("%s %x -->\n", version, sha256.Sum256([]byte(body))) {
-		return "modified", version, nil
+		return "modified", version
+	}
+
+	if semver.Compare(version, config.VERSION_STRING) > 0 {
+		return "newer", version
 	}
 
 	if version == config.VERSION_STRING && body == template {
-		return "installed", version, nil
+		return "installed", version
 	}
 
-	return "outdated", version, nil
+	return "outdated", version
 }

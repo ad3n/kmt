@@ -25,7 +25,7 @@ Manage PostgreSQL migrations across connections, schemas, and clusters.
 Install KMT v3 from the release tag once it is published.
 
 ```sh
-go install github.com/ad3n/kmt/v3@v3.5.0
+go install github.com/ad3n/kmt/v3@v3.5.1
 kmt help
 ```
 
@@ -159,6 +159,12 @@ migration:
 
 - Create a migration or run `kmt generate public --from default`
 
+Newer skills are protected even with `--force`. Only use `--allow-downgrade`
+with install or update if you intend to revert a skill. Doctor compares the
+running binary with Go build metadata for KMT on PATH without launching it.
+Installers stage the full batch and roll back published changes on write errors.
+This does not guarantee recovery after a process crash.
+
 ## Read-only MCP server
 
 Run `kmt mcp serve` in a trusted project containing Kmtfile.yml. It reads the
@@ -183,10 +189,15 @@ agent before use. Registration is project-only and opt-in.
 For existing settings, merge the output of `kmt mcp config <agent>` manually.
 KMT refuses to overwrite custom settings even with `--force`.
 `kmt ai uninstall claude --mcp` removes the skill and the matching unmodified
-registration. Without `--mcp`, skill management leaves MCP settings alone.
+registration. Ownership records live in `.kmt/mcp/<agent>.json`. Keep these
+alongside project settings. Configurations from older versions without a record
+must be managed manually, even when the contents match. Without `--mcp`, skill management leaves MCP settings alone.
 
 Tools include `kmt_list_connections`, `kmt_list_schemas`, `kmt_validate`,
 `kmt_version`, `kmt_plan`, `kmt_diff`, `kmt_context`, `kmt_analyze`, `kmt_lint` and `kmt_risk`. Inspect per-target errors in results.
+
+Use real schema directories and regular migration files. KMT rejects symlinked
+schema directories and migration files when opening a schema.
 
 ## Schema context and local SQL analysis
 

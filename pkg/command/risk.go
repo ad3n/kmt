@@ -84,7 +84,7 @@ func MigrationRisks(ctx context.Context, cfg *config.Migration, opts PlanOptions
 }
 
 func assessPlans(ctx context.Context, folder, schema string, plans []MigrationPlan) (reports []RiskReport, err error) {
-	dir, err := openAnalysisFolder(folder, schema)
+	dir, err := config.OpenSchemaRoot(folder, schema)
 	if err != nil {
 		return nil, err
 	}

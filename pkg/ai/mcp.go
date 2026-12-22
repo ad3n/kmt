@@ -1,10 +1,13 @@
 package ai
 
 import (
-	"errors"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
+
+	"github.com/ad3n/kmt/v3/pkg/config"
+	"golang.org/x/mod/semver"
 )
 
 const (
@@ -23,6 +26,12 @@ args = ["mcp", "serve"]
 `
 )
 
+type manifest struct {
+	Path     string `json:"path"`
+	Version  string `json:"version"`
+	Checksum string `json:"sha256"`
+}
+
 func MCPConfig(agent string) (string, string, error) {
 	switch agent {
 	case "claude":
@@ -38,61 +47,49 @@ func MCPConfig(agent string) (string, string, error) {
 	return "", "", fmt.Errorf("unsupported agent %q", agent)
 }
 
-func registration(root *os.Root, agent, operation string) (Result, error) {
+func (b *batch) registration(agent, operation string) (Result, error) {
 	path, snippet, err := MCPConfig(agent)
 	if err != nil {
 		return Result{}, err
 	}
 
-	status, _, err := inspect(root, path)
+	file, err := readLocal(b.root, path)
 	if err != nil {
 		return Result{}, err
 	}
 
-	row := Result{Path: path, Agent: agent, Status: status, Detected: detect(agent)}
-	if status == "missing" {
+	record, err := readLocal(b.root, filepath.Join(".kmt", "mcp", agent+".json"))
+	if err != nil {
+		return Result{}, err
+	}
+
+	row := Result{Agent: agent, Path: path, Detected: detect(agent), Status: "missing"}
+	if file.info == nil && record.info == nil {
 		if operation == "install" {
 			row.Action = "install"
+			data, err := json.Marshal(manifest{Path: path, Version: config.VERSION_STRING, Checksum: fmt.Sprintf("%x", sha256.Sum256([]byte(snippet)))})
+			if err != nil {
+				return Result{}, err
+			}
+
+			b.add(file, snippet)
+			b.add(record, string(data)+"\n")
 		}
 
 		return row, nil
 	}
 
-	data, err := root.ReadFile(path)
-	if err != nil {
-		return Result{}, err
-	}
-
-	if string(data) != snippet {
-		return Result{}, fmt.Errorf("%s already contains custom settings, manage the entry manually with kmt mcp config %s", path, agent)
+	var owner manifest
+	if record.info == nil || json.Unmarshal([]byte(record.body), &owner) != nil || owner.Path != path || !semver.IsValid(owner.Version) || file.body != snippet || owner.Checksum != fmt.Sprintf("%x", sha256.Sum256([]byte(file.body))) {
+		return Result{}, fmt.Errorf("unmanaged or changed MCP settings at %s, review %s and kmt mcp config %s", path, record.path, agent)
 	}
 
 	row.Status = "registered"
 	if operation == "uninstall" {
 		row.Action = "uninstall"
+		b.add(file, "")
+		b.add(record, "")
 	}
 
 	return row, nil
-}
-
-func applyRegistration(root *os.Root, row Result) error {
-	path, snippet, err := MCPConfig(row.Agent)
-	if err != nil {
-		return err
-	}
-
-	if row.Action == "install" {
-		return publish(root, row, snippet)
-	}
-
-	current, err := registration(root, row.Agent, "uninstall")
-	if err != nil {
-		return err
-	}
-
-	if current.Action != "uninstall" {
-		return errors.New("MCP registration changed during uninstall")
-	}
-
-	return root.Remove(path)
 }
