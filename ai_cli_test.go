@@ -152,3 +152,52 @@ func TestMultiAgentDoctor(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPRegistration(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, name := range []string{"claude", "codex", "gemini", "cursor"} {
+		path, snippet, err := ai.MCPConfig(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, flag := range []string{"--dry-run", "--project", "--project"} {
+			rows, err := runSkillCLI(t, "install", name, "--mcp", flag)
+			if err != nil || len(rows) != 2 || !rows[1].MCP {
+				t.Fatalf("%s registration: %+v, %v", name, rows, err)
+			}
+
+			if flag == "--dry-run" {
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("preview wrote %s", path)
+				}
+
+				continue
+			}
+
+			if data, err := os.ReadFile(path); err != nil || string(data) != snippet {
+				t.Fatalf("unexpected registration %s: %v", path, err)
+			}
+		}
+
+		if _, err := runSkillCLI(t, "uninstall", name, "--mcp"); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("registration remains: %v", err)
+		}
+
+		if err := os.WriteFile(path, []byte("custom"), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := runSkillCLI(t, "install", name, "--mcp", "--force"); err == nil {
+			t.Fatal("accepted existing configuration")
+		}
+
+		if data, err := os.ReadFile(path); err != nil || string(data) != "custom" {
+			t.Fatal("custom settings changed")
+		}
+	}
+}

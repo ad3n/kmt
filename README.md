@@ -25,7 +25,7 @@ Manage PostgreSQL migrations across connections, schemas, and clusters.
 Install KMT v3 from the release tag once it is published.
 
 ```sh
-go install github.com/ad3n/kmt/v3@v3.2.0
+go install github.com/ad3n/kmt/v3@v3.3.0
 kmt help
 ```
 
@@ -152,3 +152,32 @@ migration:
 ```
 
 - Create a migration or run `kmt generate public --from default`
+
+## Read-only MCP server
+
+Run `kmt mcp serve` in a trusted project containing Kmtfile.yml. It reads the
+configuration at startup and speaks MCP over stdin/stdout. No network listener,
+AI account or provider SDK is required. Database tools connect to the configured
+PostgreSQL servers. Use a read-only database role and approve access only for
+trusted clients. Reports can expose schema definitions, defaults, connection
+aliases and file names. No tools accept arbitrary SQL or mutate the database.
+
+Use `kmt ai install claude --mcp` (or `codex`, `cursor`, `gemini`) to install
+the skill and create project registration. KMT must be on PATH. The client must
+start the server in the project directory. Review and enable the server in your
+agent before use. Registration is project-only and opt-in.
+
+| Agent | Project configuration |
+| --- | --- |
+| Claude Code | `.mcp.json` |
+| Codex | `.codex/config.toml` |
+| Gemini CLI | `.gemini/settings.json` |
+| Cursor | `.cursor/mcp.json` |
+
+For existing settings, merge the output of `kmt mcp config <agent>` manually.
+KMT refuses to overwrite custom settings even with `--force`.
+`kmt ai uninstall claude --mcp` removes the skill and the matching unmodified
+registration. Without `--mcp`, skill management leaves MCP settings alone.
+
+Tools include `kmt_list_connections`, `kmt_list_schemas`, `kmt_validate`,
+`kmt_version`, `kmt_plan` and `kmt_diff`. Inspect per-target errors in results.

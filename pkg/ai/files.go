@@ -29,6 +29,11 @@ func apply(root *os.Root, row Result) (err error) {
 		return nil
 	}
 
+	return publish(root, row, skill(config.VERSION_STRING))
+}
+
+func publish(root *os.Root, row Result, content string) (err error) {
+	dir := filepath.Dir(row.Path)
 	if err := root.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
@@ -44,7 +49,7 @@ func apply(root *os.Root, row Result) (err error) {
 		}
 	}()
 
-	_, writeErr := file.WriteString(skill(config.VERSION_STRING))
+	_, writeErr := file.WriteString(content)
 	if err := errors.Join(writeErr, file.Close()); err != nil {
 		return err
 	}

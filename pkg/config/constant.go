@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	VERSION_STRING = "v3.2.0"
+	VERSION_STRING = "v3.3.0"
 
 	SPINER_INDEX    = 9
 	SPINER_DURATION = 77 * time.Millisecond

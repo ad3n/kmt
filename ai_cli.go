@@ -48,6 +48,10 @@ func aiAction(name, usage string) *cli.Command {
 		&cli.BoolFlag{Name: "dry-run", Usage: "Preview changes without writing files"},
 		&cli.BoolFlag{Name: "force", Usage: "Allow changes to locally edited KMT skills"},
 	)
+	if name == "install" || name == "uninstall" {
+		cmd.Flags = append(cmd.Flags, &cli.BoolFlag{Name: "mcp", Usage: "Also manage the project MCP registration"})
+	}
+
 	if name == "install" {
 		cmd.Flags = append(cmd.Flags, &cli.BoolFlag{Name: "all", Usage: "Install for every agent CLI found on PATH"})
 	}
@@ -66,6 +70,7 @@ func runAI(_ context.Context, cmd *cli.Command) error {
 	}
 
 	rows, err := ai.Run(cmd.Name, cmd.Args().Slice(), ai.Options{
+		MCP:    cmd.Bool("mcp"),
 		Global: cmd.Bool("global"), All: cmd.Bool("all"),
 		DryRun: cmd.Bool("dry-run"), Force: cmd.Bool("force"),
 	})

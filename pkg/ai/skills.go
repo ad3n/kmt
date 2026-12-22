@@ -31,6 +31,7 @@ var (
 
 type (
 	Options struct {
+		MCP    bool
 		Global bool
 		All    bool
 		DryRun bool
@@ -44,6 +45,7 @@ type (
 		Version  string   `json:"version,omitempty"`
 		Action   string   `json:"action,omitempty"`
 		Advice   []string `json:"advice,omitempty"`
+		MCP      bool     `json:"mcp,omitempty"`
 		Detected bool     `json:"detected"`
 		DryRun   bool     `json:"dry_run,omitempty"`
 	}
@@ -137,6 +139,10 @@ func selectAgents(operation string, names []string, opts Options) ([]Result, err
 }
 
 func Run(operation string, names []string, opts Options) (results []Result, err error) {
+	if opts.MCP && (opts.Global || operation != "install" && operation != "uninstall") {
+		return nil, errors.New("--mcp supports project install and uninstall only")
+	}
+
 	results, err = selectAgents(operation, names, opts)
 	if err != nil || operation == "list" {
 		return results, err
@@ -175,8 +181,34 @@ func Run(operation string, names []string, opts Options) (results []Result, err 
 		}
 	}
 
+	if opts.MCP {
+		for _, skill := range results {
+			row, err := registration(root, skill.Agent, operation)
+			if err != nil {
+				return nil, err
+			}
+
+			row.MCP = true
+			row.DryRun = opts.DryRun
+			results = append(results, row)
+		}
+	}
+
 	for i := range results {
 		row := &results[i]
+		if row.MCP && row.Action != "" && !opts.DryRun {
+			if err := applyRegistration(root, *row); err != nil {
+				return nil, fmt.Errorf("%s: %w", row.Path, err)
+			}
+
+			row.Status = "registered"
+			if row.Action == "uninstall" {
+				row.Status = "missing"
+			}
+
+			continue
+		}
+
 		if row.Action != "" && !opts.DryRun {
 			if err := apply(root, *row); err != nil {
 				return nil, fmt.Errorf("%s: %w", row.Path, err)
