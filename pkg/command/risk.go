@@ -223,7 +223,7 @@ func assessPlans(ctx context.Context, dir *os.Root, invalid []ValidationFinding,
 					return nil, err
 				}
 
-				stmts, code, err := parseSQL(ctx, data)
+				stmts, code, err := parseSQL(ctx, data, false)
 				if err != nil {
 					return nil, err
 				}

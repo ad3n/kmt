@@ -84,3 +84,51 @@ func TestReadOnlyTools(t *testing.T) {
 		}
 	}
 }
+
+func TestResourceLimits(t *testing.T) {
+	server := &toolServer{slots: make(chan struct{}, 2), parser: make(chan struct{}, 1)}
+	fail := func() (any, error) {
+		t.Fatal("busy server executed a request")
+
+		return nil, nil
+	}
+	ctx := t.Context()
+	_, _, err := server.execute(ctx, "risk", func() (any, error) {
+		for _, name := range []string{"lint", "risk", "analyze"} {
+			if _, _, err := server.execute(ctx, name, fail); err == nil {
+				t.Fatalf("accepted concurrent %s", name)
+			}
+		}
+
+		_, _, err := server.execute(ctx, "plan", func() (any, error) {
+			if _, _, err := server.execute(ctx, "validate", fail); err == nil {
+				t.Fatal("accepted too many requests")
+			}
+
+			return nil, nil
+		})
+
+		return nil, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = server.execute(ctx, "analyze", func() (any, error) {
+		return strings.Repeat("x", maxResultBytes), nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "4 MiB") {
+		t.Fatalf("unexpected oversized result %v", err)
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	_, _, err = server.execute(canceled, "lint", func() (any, error) {
+		cancel()
+
+		return true, nil
+	})
+	if !errors.Is(err, context.Canceled) || len(server.slots) != 0 || len(server.parser) != 0 {
+		t.Fatalf("expected cancellation and released capacity, got %v", err)
+	}
+}

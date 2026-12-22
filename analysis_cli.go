@@ -89,7 +89,12 @@ func showAnalysis(ctx context.Context, cmd *cli.Command, cfg *config.Migration) 
 		return err
 	}
 
-	report, err := command.AnalyzeMigrations(ctx, cfg.Folder, cmd.Args().First())
+	analyze := command.AnalyzeMigrations
+	if cmd.Name == "lint" {
+		analyze = command.LintMigrations
+	}
+
+	report, err := analyze(ctx, cfg.Folder, cmd.Args().First())
 	if err != nil {
 		return err
 	}

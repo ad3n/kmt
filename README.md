@@ -25,7 +25,7 @@ Manage PostgreSQL migrations across connections, schemas, and clusters.
 Install KMT v3 from the release tag once it is published.
 
 ```sh
-go install github.com/ad3n/kmt/v3@v3.5.2
+go install github.com/ad3n/kmt/v3@v3.5.3
 kmt help
 ```
 
@@ -196,6 +196,12 @@ must be managed manually, even when the contents match. Without `--mcp`, skill m
 Tools include `kmt_list_connections`, `kmt_list_schemas`, `kmt_validate`,
 `kmt_version`, `kmt_plan`, `kmt_diff`, `kmt_context`, `kmt_analyze`, `kmt_lint` and `kmt_risk`. Inspect per-target errors in results.
 
+Each MCP server runs up to four tool handlers at once, including at most one
+of `analyze`, `lint` and `risk`. Retry busy requests later. The server rejects
+structured results over 4 MiB instead of truncating them. Narrow the query or
+use the CLI. The 30-second deadline is cooperative. An active parser call
+finishes before cancellation can be reported.
+
 Use real schema directories and regular migration files. KMT rejects symlinked
 schema directories and migration files when opening a schema.
 
@@ -210,6 +216,10 @@ kmt lint public --format json
 - `context` reads catalog metadata for a configured connection and schema. It includes definitions and defaults, which can contain sensitive literals. It does not fetch table rows.
 - `analyze` summarizes risk findings, statement kinds, counts and sizes for both directions and includes validation findings. It never emits raw SQL.
 - `lint` checks file pairing, names, versions, PostgreSQL syntax, empty scripts and invalid text. It exits with 1 for findings and 2 for operational errors. `analyze` exits successfully when it can produce the report even with findings.
+
+Builds with CGO use the native PostgreSQL parser. Build with `CGO_ENABLED=0`
+to use the portable WebAssembly parser. Both operate offline. The WebAssembly
+build takes more time and memory to initialize.
 
 Local checks use an embedded PostgreSQL parser without running SQL or connecting
 to a database. They accept regular UTF-8 SQL files up to 8 MiB each. The parser

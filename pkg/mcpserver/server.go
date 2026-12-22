@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -12,7 +13,15 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+const maxResultBytes = 4 << 20
+
 type (
+	toolServer struct {
+		*mcp.Server
+		slots  chan struct{}
+		parser chan struct{}
+	}
+
 	contextInput struct {
 		Connection string `json:"connection"`
 		Schema     string `json:"schema"`
@@ -56,27 +65,72 @@ type (
 	}
 )
 
-func register[T any](server *mcp.Server, name, description string, run func(context.Context, T) (any, error)) {
+func register[T any](server *toolServer, name, description string, run func(context.Context, T) (any, error)) {
 	tool := &mcp.Tool{
 		Name:        "kmt_" + name,
 		Description: description,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}
-	mcp.AddTool(server, tool, func(ctx context.Context, _ *mcp.CallToolRequest, input T) (*mcp.CallToolResult, output, error) {
+	mcp.AddTool(server.Server, tool, func(ctx context.Context, _ *mcp.CallToolRequest, input T) (*mcp.CallToolResult, output, error) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 
-		rows, err := run(ctx, input)
-		if err != nil {
-			return nil, output{}, err
-		}
-
-		return nil, output{Results: rows}, ctx.Err()
+		return server.execute(ctx, name, func() (any, error) {
+			return run(ctx, input)
+		})
 	})
 }
 
+func (server *toolServer) execute(ctx context.Context, name string, run func() (any, error)) (*mcp.CallToolResult, output, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, output{}, err
+	}
+
+	select {
+	case server.slots <- struct{}{}:
+		defer func() { <-server.slots }()
+	default:
+		return nil, output{}, errors.New("KMT is busy, retry later")
+	}
+
+	switch name {
+	case "analyze", "lint", "risk":
+		select {
+		case server.parser <- struct{}{}:
+			defer func() { <-server.parser }()
+		default:
+			return nil, output{}, errors.New("SQL analysis is busy, retry later")
+		}
+	}
+
+	rows, err := run()
+	if err != nil {
+		return nil, output{}, err
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, output{}, err
+	}
+
+	result := output{Results: rows}
+	data, err := json.Marshal(result)
+	if err != nil {
+		return nil, output{}, err
+	}
+
+	if len(data) > maxResultBytes {
+		return nil, output{}, errors.New("KMT result exceeds 4 MiB, narrow the request or use the CLI")
+	}
+
+	return nil, result, ctx.Err()
+}
+
 func New(cfg *config.Migration) *mcp.Server {
-	server := mcp.NewServer(&mcp.Implementation{Name: "kmt", Version: config.VERSION_STRING}, nil)
+	server := &toolServer{
+		Server: mcp.NewServer(&mcp.Implementation{Name: "kmt", Version: config.VERSION_STRING}, nil),
+		slots:  make(chan struct{}, 4),
+		parser: make(chan struct{}, 1),
+	}
 	register(server, "list_connections", "List connection and cluster names without credentials", func(context.Context, struct{}) (any, error) {
 		return map[string][]string{
 			"connections": slices.Sorted(maps.Keys(cfg.Connections)),
@@ -136,7 +190,7 @@ func New(cfg *config.Migration) *mcp.Server {
 	})
 
 	register(server, "lint", "Check file pairing and SQL syntax for local migrations", func(ctx context.Context, in schemaInput) (any, error) {
-		report, err := command.AnalyzeMigrations(ctx, cfg.Folder, in.Schema)
+		report, err := command.LintMigrations(ctx, cfg.Folder, in.Schema)
 
 		return report.Findings, err
 	})
@@ -145,5 +199,5 @@ func New(cfg *config.Migration) *mcp.Server {
 		return command.CheckMigrationRisks(ctx, cfg, command.PlanOptions{Target: in.Target, Schema: in.Schema, From: in.From, Exclude: in.Exclude}, in.Strict)
 	})
 
-	return server
+	return server.Server
 }

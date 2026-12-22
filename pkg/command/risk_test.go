@@ -26,9 +26,9 @@ func TestRiskRules(t *testing.T) {
 	TRUNCATE t;
 	DROP TABLE t;
 	`
-	stmts, code := decodeSQL([]byte(sql))
-	if code != "" {
-		t.Fatal(code)
+	stmts, code, err := parseSQL(t.Context(), []byte(sql), false)
+	if code != "" || err != nil {
+		t.Fatal(code, err)
 	}
 
 	findings := statementRisks("1.up.sql", stmts)
@@ -92,9 +92,9 @@ func TestRiskUsesPendingFilesPerTarget(t *testing.T) {
 }
 
 func TestNestedRisks(t *testing.T) {
-	stmts, code := decodeSQL([]byte("DROP OWNED BY a; DROP TABLESPACE b; WITH gone AS (DELETE FROM x RETURNING *) SELECT * FROM gone; EXPLAIN ANALYZE UPDATE x SET a=1; MERGE INTO a USING b ON a.id=b.id WHEN MATCHED THEN DELETE; VACUUM;"))
-	if code != "" {
-		t.Fatal(code)
+	stmts, code, err := parseSQL(t.Context(), []byte("DROP OWNED BY a; DROP TABLESPACE b; WITH gone AS (DELETE FROM x RETURNING *) SELECT * FROM gone; EXPLAIN ANALYZE UPDATE x SET a=1; MERGE INTO a USING b ON a.id=b.id WHEN MATCHED THEN DELETE; VACUUM;"), false)
+	if code != "" || err != nil {
+		t.Fatal(code, err)
 	}
 
 	findings := statementRisks("file", stmts)

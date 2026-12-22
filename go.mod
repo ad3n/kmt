@@ -14,6 +14,7 @@ require (
 	github.com/urfave/cli/v3 v3.15.0
 	github.com/wasilibs/go-pgquery v0.0.0-20261201015026-6cf36888cb11
 	golang.org/x/mod v0.44.0
+	google.golang.org/protobuf v1.36.12
 )
 
 require (
@@ -46,5 +47,4 @@ require (
 	golang.org/x/term v0.49.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
-	google.golang.org/protobuf v1.36.12 // indirect
 )

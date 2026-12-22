@@ -13,7 +13,8 @@ import (
 	"github.com/ad3n/kmt/v3/pkg/config"
 	"github.com/ad3n/kmt/v3/pkg/db"
 	pg "github.com/pganalyze/pg_query_go/v6"
-	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 )
 
 const maxAnalysisBytes = 8 << 20
@@ -74,46 +75,93 @@ func readSQL(dir *os.Root, name string) (data []byte, err error) {
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
 
-	data, err = io.ReadAll(io.LimitReader(file, maxAnalysisBytes+1))
+	opened, err := file.Stat()
 	if err != nil {
 		return nil, err
 	}
 
-	if len(data) > maxAnalysisBytes {
+	if !os.SameFile(info, opened) || !opened.Mode().IsRegular() {
+		return nil, fmt.Errorf("migration file changed: %q", name)
+	}
+
+	if opened.Size() > maxAnalysisBytes {
 		return nil, fmt.Errorf("%s exceeds the 8 MiB SQL analysis limit", name)
 	}
 
-	return data, nil
+	data = make([]byte, opened.Size()+1)
+	n, err := io.ReadFull(file, data)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+
+	if int64(n) != opened.Size() {
+		return nil, fmt.Errorf("migration file size changed: %q", name)
+	}
+
+	return data[:n], nil
 }
 
-func parseSQL(ctx context.Context, data []byte) ([]*pg.RawStmt, string, error) {
+func parseSQL(ctx context.Context, data []byte, lint bool) ([]*pg.RawStmt, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
 
-	stmts, code := decodeSQL(data)
-
-	return stmts, code, ctx.Err()
-}
-
-func decodeSQL(data []byte) ([]*pg.RawStmt, string) {
 	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-		return nil, "invalid_encoding"
+		return nil, "invalid_encoding", nil
 	}
 
-	tree, err := pgquery.Parse(string(data))
+	wire, err := parsePostgres(string(data))
+	if ctx.Err() != nil {
+		return nil, "", ctx.Err()
+	}
+
 	if err != nil {
-		return nil, "invalid_sql"
+		return nil, "invalid_sql", nil
+	}
+
+	if lint {
+		return nil, lintResult(wire), ctx.Err()
+	}
+
+	var tree pg.ParseResult
+	if err := proto.Unmarshal(wire, &tree); err != nil {
+		return nil, "invalid_sql", ctx.Err()
 	}
 
 	if len(tree.Stmts) == 0 {
-		return nil, "empty_sql"
+		return nil, "empty_sql", ctx.Err()
 	}
 
-	return tree.Stmts, ""
+	return tree.Stmts, "", ctx.Err()
 }
 
-func AnalyzeMigrations(ctx context.Context, folder, schema string) (report MigrationAnalysis, err error) {
+func lintResult(wire []byte) string {
+	const parseResultStmts protowire.Number = 2
+	for len(wire) > 0 {
+		field, kind, n := protowire.ConsumeField(wire)
+		if n < 0 {
+			return "invalid_sql"
+		}
+
+		if field == parseResultStmts && kind == protowire.BytesType {
+			return ""
+		}
+
+		wire = wire[n:]
+	}
+
+	return "empty_sql"
+}
+
+func AnalyzeMigrations(ctx context.Context, folder, schema string) (MigrationAnalysis, error) {
+	return analyzeMigrations(ctx, folder, schema, false)
+}
+
+func LintMigrations(ctx context.Context, folder, schema string) (MigrationAnalysis, error) {
+	return analyzeMigrations(ctx, folder, schema, true)
+}
+
+func analyzeMigrations(ctx context.Context, folder, schema string, lint bool) (report MigrationAnalysis, err error) {
 	dir, err := config.OpenSchemaRoot(folder, schema)
 	if err != nil {
 		return report, err
@@ -142,7 +190,7 @@ func AnalyzeMigrations(ctx context.Context, folder, schema string) (report Migra
 			return report, err
 		}
 
-		statements, code, err := parseSQL(ctx, data)
+		statements, code, err := parseSQL(ctx, data, lint)
 		if err != nil {
 			return report, err
 		}
@@ -157,6 +205,12 @@ func AnalyzeMigrations(ctx context.Context, folder, schema string) (report Migra
 			}
 
 			report.Findings = append(report.Findings, ValidationFinding{Schema: schema, File: file.Name, Code: code, Message: message})
+		}
+
+		if lint {
+			report.Files = append(report.Files, SQLFile{Name: file.Name, Direction: string(file.Direction), Version: file.Version, Bytes: len(data)})
+
+			continue
 		}
 
 		row := SQLFile{

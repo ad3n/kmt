@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -100,5 +101,32 @@ func TestCanceledAnalysisWithoutFiles(t *testing.T) {
 	cancel()
 	if _, err := AnalyzeMigrations(ctx, folder, "public"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("unexpected result %v", err)
+	}
+}
+
+func TestLintMatchesAnalysis(t *testing.T) {
+	folder := analysisFixture(t, map[string]string{
+		"1_x.up.sql":   "SELECT 'a;b'; SELECT 1;",
+		"1_x.down.sql": "-- comment",
+		"2_x.up.sql":   "DROP TABLE t;",
+		"2_x.down.sql": "CREATE TABLE invalid(",
+		"3_x.up.sql":   "SELECT 1;\x00",
+		"3_x.down.sql": "",
+	})
+	report, err := AnalyzeMigrations(t.Context(), folder, "public")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lint, err := LintMigrations(t.Context(), folder, "public")
+	if err != nil || len(lint.Files) != 6 || len(lint.Findings) != 4 || !slices.Equal(lint.Findings, report.Findings) {
+		t.Fatalf("unexpected lint findings %v %v", lint.Findings, err)
+	}
+}
+
+func TestSQLSizeLimit(t *testing.T) {
+	folder := analysisFixture(t, map[string]string{"1_x.up.sql": strings.Repeat(" ", maxAnalysisBytes+1)})
+	if _, err := LintMigrations(t.Context(), folder, "public"); err == nil || !strings.Contains(err.Error(), "8 MiB") {
+		t.Fatalf("expected size error, got %v", err)
 	}
 }
