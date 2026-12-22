@@ -144,3 +144,31 @@ func TestForwardMigrationSourceDoesNotRollBackConcurrentAdvance(t *testing.T) {
 		t.Fatalf("migration error %v, executed SQL or version write %t", err, target.ran)
 	}
 }
+
+func TestPlanVersionRange(t *testing.T) {
+	steps := []migrationStep{
+		{version: 0, name: "zero"},
+		{version: 3, name: "three"},
+		{version: 7, name: "seven"},
+	}
+	for _, tc := range []struct {
+		current, desired *int
+		status           string
+		files            []string
+	}{
+		{nil, nil, "up_to_date", []string{}},
+		{nil, new(0), "pending", []string{"zero"}},
+		{new(0), new(7), "pending", []string{"three", "seven"}},
+		{new(3), new(3), "up_to_date", []string{}},
+		{new(7), new(3), "ahead", []string{}},
+		{new(0), nil, "ahead", []string{}},
+		{new(1), new(3), "missing_local_version", []string{}},
+		{new(3), new(8), "missing_local_version", []string{}},
+	} {
+		row := MigrationPlan{Current: db.MigrationState{Version: tc.current}, Desired: tc.desired, Files: []string{}}
+		makePlan(&row, steps, false)
+		if row.Status != tc.status || !reflect.DeepEqual(row.Files, tc.files) {
+			t.Fatalf("got %s %v, want %s %v", row.Status, row.Files, tc.status, tc.files)
+		}
+	}
+}

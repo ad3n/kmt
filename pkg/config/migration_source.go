@@ -61,7 +61,7 @@ func scanMigrationFiles(fsys fs.FS, dir string) ([]fs.DirEntry, []MigrationFile,
 		return nil, nil, err
 	}
 
-	var files []MigrationFile
+	files := make([]MigrationFile, 0, len(entries))
 	for _, entry := range entries {
 		mode := entry.Type()
 		if !mode.IsRegular() && mode&fs.ModeSymlink == 0 {
@@ -112,6 +112,10 @@ func scanMigrationFiles(fsys fs.FS, dir string) ([]fs.DirEntry, []MigrationFile,
 			Version:     migration.Version,
 			Direction:   migration.Direction,
 		})
+	}
+
+	if len(files) == 0 {
+		return entries, nil, nil
 	}
 
 	return entries, files, nil

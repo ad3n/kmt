@@ -25,7 +25,7 @@ Manage PostgreSQL migrations across connections, schemas, and clusters.
 Install KMT v3 from the release tag once it is published.
 
 ```sh
-go install github.com/ad3n/kmt/v3@v3.0.0
+go install github.com/ad3n/kmt/v3@v3.0.3
 kmt help
 ```
 

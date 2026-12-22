@@ -3,6 +3,7 @@ package command
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -73,5 +74,39 @@ func TestDiffSQLTargetsDestination(t *testing.T) {
 	report.Differences = append(report.Differences, DiffEntry{Kind: "table", Table: "missing"})
 	if out, err := RenderDiffSQL(report); out != "" || err == nil {
 		t.Fatalf("incomplete patch rendered: %q, %v", out, err)
+	}
+}
+
+func TestDiffSchemaObjectOrdering(t *testing.T) {
+	a := db.SchemaObject{Table: "a", Kind: "column", Name: "id"}
+	b := db.SchemaObject{Table: "a", Kind: "column", Name: "name"}
+	c := db.SchemaObject{Table: "a", Kind: "index", Name: "idx"}
+	d := db.SchemaObject{Table: "b", Kind: "column", Name: "id"}
+	changed := b
+	changed.Definition = "text"
+
+	for _, tc := range []struct {
+		name           string
+		source, target []db.SchemaObject
+	}{
+		{"sorted", []db.SchemaObject{a, b, d}, []db.SchemaObject{changed, c, d}},
+		{"unsorted", []db.SchemaObject{d, b, a}, []db.SchemaObject{c, d, changed}},
+		{"duplicate", []db.SchemaObject{a, changed, b, d}, []db.SchemaObject{b, changed, c, d}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := diffSchemaObjects(tc.source, tc.target)
+			want := []DiffEntry{
+				{Table: a.Table, Kind: a.Kind, Name: a.Name, Source: &a},
+				{Table: b.Table, Kind: b.Kind, Name: b.Name, Source: &b, Target: &changed},
+				{Table: c.Table, Kind: c.Kind, Name: c.Name, Target: &c},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("unexpected differences: %+v", got)
+			}
+		})
+	}
+
+	if got := diffSchemaObjects(nil, nil); got == nil || len(got) != 0 {
+		t.Fatalf("expected empty list, got %#v", got)
 	}
 }

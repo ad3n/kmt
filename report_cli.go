@@ -14,14 +14,14 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
-func migrationReportCommands(cfg func() *config.Migration) []*cli.Command {
+func migrationReportCommands(load configLoader) []*cli.Command {
 	return []*cli.Command{
 		{
 			Name: "validate", Description: "validate [<schema>] [--format text|json]",
 			Usage: "Validate local migration pairs",
 			Flags: []cli.Flag{formatFlag()},
-			Action: func(_ context.Context, cmd *cli.Command) error {
-				findings, err := command.ValidateMigrations(cfg().Folder, cmd.Args().Slice())
+			Action: withConfig(load, func(_ context.Context, cmd *cli.Command, cfg *config.Migration) error {
+				findings, err := command.ValidateMigrations(cfg.Folder, cmd.Args().Slice())
 				if err != nil {
 					return err
 				}
@@ -52,23 +52,23 @@ func migrationReportCommands(cfg func() *config.Migration) []*cli.Command {
 				}
 
 				return nil
-			},
+			}),
 		},
 		{
 			Name: "plan", Description: "plan <target> [<schema>] [--from <source> | --exclude <connection>]",
 			Usage: "Preview pending migrations",
 			Flags: []cli.Flag{formatFlag(), fromFlag(), checkFlag(), &cli.StringFlag{Name: "exclude", OnlyOnce: true}},
-			Action: func(ctx context.Context, cmd *cli.Command) error {
-				return showPlans(ctx, cmd, cfg(), false)
-			},
+			Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
+				return showPlans(ctx, cmd, cfg, false)
+			}),
 		},
 		{
 			Name: "version", Aliases: []string{"v"}, Description: "version <target> [<schema>]",
 			Usage: "Show migration versions for a connection or cluster",
 			Flags: []cli.Flag{formatFlag()},
-			Action: func(ctx context.Context, cmd *cli.Command) error {
-				return showPlans(ctx, cmd, cfg(), true)
-			},
+			Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
+				return showPlans(ctx, cmd, cfg, true)
+			}),
 		},
 		{
 			Name: "diff", Description: "diff <target> [<schema>] [--from <source>] [--table <table>]",
@@ -80,9 +80,9 @@ func migrationReportCommands(cfg func() *config.Migration) []*cli.Command {
 				&cli.StringFlag{Name: "table", OnlyOnce: true},
 				&cli.StringSliceFlag{Name: "target"},
 			},
-			Action: func(ctx context.Context, cmd *cli.Command) error {
-				return showDiff(ctx, cmd, cfg())
-			},
+			Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
+				return showDiff(ctx, cmd, cfg)
+			}),
 		},
 		legacyCommand("compare", "c", "kmt diff <target> [<schema>] --from <source> --scope version"),
 		legacyCommand("inspect", "d", "kmt diff <target> <schema> --table <table> [--from <source>]"),

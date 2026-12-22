@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/ad3n/kmt/v3/pkg/config"
@@ -79,12 +78,12 @@ func diffMigrations(ctx context.Context, cfg *config.Migration, opts DiffOptions
 	}
 
 	type reference struct {
-		loaded     bool
+		versionErr error
+		schemaErr  error
 		version    db.MigrationState
 		steps      []migrationStep
 		objects    []db.SchemaObject
-		versionErr error
-		schemaErr  error
+		loaded     bool
 	}
 
 	checkVersions := opts.Scope != "schema" && opts.Table == "" && opts.From != ""
@@ -182,18 +181,81 @@ func diffMigrations(ctx context.Context, cfg *config.Migration, opts DiffOptions
 	return reports, nil
 }
 
-type schemaObjectKey struct {
-	table string
-	kind  string
-	name  string
+func compareSchemaObjects(a, b *db.SchemaObject) int {
+	if order := cmp.Compare(a.Table, b.Table); order != 0 {
+		return order
+	}
+
+	if order := cmp.Compare(a.Kind, b.Kind); order != 0 {
+		return order
+	}
+
+	return cmp.Compare(a.Name, b.Name)
 }
 
-type objectPair struct {
-	source *db.SchemaObject
-	target *db.SchemaObject
+func schemaObjectsOrdered(objects []db.SchemaObject) bool {
+	for i := 1; i < len(objects); i++ {
+		if compareSchemaObjects(&objects[i-1], &objects[i]) >= 0 {
+			return false
+		}
+	}
+
+	return true
 }
 
 func diffSchemaObjects(source, target []db.SchemaObject) []DiffEntry {
+	if !schemaObjectsOrdered(source) || !schemaObjectsOrdered(target) {
+		return diffUnorderedObjects(source, target)
+	}
+
+	differences := []DiffEntry{}
+	for len(source) > 0 || len(target) > 0 {
+		var order int
+		switch {
+		case len(target) == 0:
+			order = -1
+		case len(source) == 0:
+			order = 1
+		default:
+			order = compareSchemaObjects(&source[0], &target[0])
+		}
+
+		var left, right *db.SchemaObject
+		if order <= 0 {
+			left = &source[0]
+			source = source[1:]
+		}
+
+		if order >= 0 {
+			right = &target[0]
+			target = target[1:]
+		}
+
+		if left != nil && right != nil && *left == *right {
+			continue
+		}
+
+		item := cmp.Or(left, right)
+		differences = append(differences, DiffEntry{Kind: item.Kind, Table: item.Table, Name: item.Name, Source: left, Target: right})
+	}
+
+	return differences
+}
+
+func diffUnorderedObjects(source, target []db.SchemaObject) []DiffEntry {
+	type (
+		schemaObjectKey struct {
+			table string
+			kind  string
+			name  string
+		}
+
+		objectPair struct {
+			source *db.SchemaObject
+			target *db.SchemaObject
+		}
+	)
+
 	pairs := make(map[schemaObjectKey]objectPair, len(source)+len(target))
 	for i := range source {
 		item := &source[i]
@@ -208,18 +270,18 @@ func diffSchemaObjects(source, target []db.SchemaObject) []DiffEntry {
 		pairs[key] = pair
 	}
 
-	keys := slices.SortedFunc(maps.Keys(pairs), func(a, b schemaObjectKey) int {
-		return cmp.Or(cmp.Compare(a.table, b.table), cmp.Compare(a.kind, b.kind), cmp.Compare(a.name, b.name))
-	})
 	differences := []DiffEntry{}
-	for _, key := range keys {
-		pair := pairs[key]
+	for key, pair := range pairs {
 		if pair.source != nil && pair.target != nil && *pair.source == *pair.target {
 			continue
 		}
 
 		differences = append(differences, DiffEntry{Kind: key.kind, Table: key.table, Name: key.name, Source: pair.source, Target: pair.target})
 	}
+
+	slices.SortFunc(differences, func(a, b DiffEntry) int {
+		return compareSchemaObjects(cmp.Or(a.Source, a.Target), cmp.Or(b.Source, b.Target))
+	})
 
 	return differences
 }

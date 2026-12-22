@@ -16,6 +16,8 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+type configLoader func() (*config.Migration, error)
+
 func parseFlagList(value string) []string {
 	if value == "" {
 		return nil
@@ -65,8 +67,18 @@ func main() {
 	}
 }
 
-func newApp(load func() (*config.Migration, error)) *cli.Command {
-	var cfg *config.Migration
+func withConfig(load configLoader, action func(context.Context, *cli.Command, *config.Migration) error) cli.ActionFunc {
+	return func(ctx context.Context, cmd *cli.Command) error {
+		cfg, err := load()
+		if err != nil {
+			return err
+		}
+
+		return action(ctx, cmd, cfg)
+	}
+}
+
+func newApp(load configLoader) *cli.Command {
 	app := &cli.Command{
 		Writer:                 os.Stdout,
 		ErrWriter:              os.Stderr,
@@ -82,7 +94,7 @@ func newApp(load func() (*config.Migration, error)) *cli.Command {
 				Description: "sync <cluster> <schema> [--from <source> | --exclude <connection>]",
 				Usage:       "Run migrations on a cluster",
 				Flags:       []cli.Flag{fromFlag(), &cli.StringFlag{Name: "exclude", OnlyOnce: true}},
-				Action: func(ctx context.Context, cmd *cli.Command) error {
+				Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
 					cluster, schema := cmd.Args().Get(0), cmd.Args().Get(1)
 					if from := cmd.String("from"); from != "" {
 						return runFrom(ctx, cmd, cfg, cluster, schema, from, true)
@@ -94,15 +106,15 @@ func newApp(load func() (*config.Migration, error)) *cli.Command {
 					}
 
 					return command.NewSync(cfg).Run(exclude, cluster, schema)
-				},
+				}),
 			},
 			{
 				Name:        "up",
 				Description: "up <connection> <schema>",
 				Usage:       "Migration up",
-				Action: func(ctx context.Context, cmd *cli.Command) error {
+				Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
 					return command.NewUp(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1))
-				},
+				}),
 			},
 			{
 				Name:        "make",
@@ -110,101 +122,101 @@ func newApp(load func() (*config.Migration, error)) *cli.Command {
 				Description: "make <destination> <schema> --from <source>",
 				Flags:       []cli.Flag{fromFlag()},
 				Usage:       "Make <schema> on the <destination> has same version with the <connection>",
-				Action: func(ctx context.Context, cmd *cli.Command) error {
+				Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
 					return runFrom(ctx, cmd, cfg, cmd.Args().Get(0), cmd.Args().Get(1), cmd.String("from"), false)
-				},
+				}),
 			},
 			{
 				Name:        "rollback",
 				Aliases:     []string{"rb"},
 				Description: "rollback <connection> <schema> <step>",
 				Usage:       "Rollback migration on <connection> <schema> for <step> step(s)",
-				Action: func(ctx context.Context, cmd *cli.Command) error {
+				Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
 					n, err := strconv.ParseInt(cmd.Args().Get(2), 10, 0)
 					if err != nil {
 						return fmt.Errorf("invalid migration step %q", cmd.Args().Get(2))
 					}
 
 					return command.NewRollback(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1), int(n))
-				},
+				}),
 			},
 			{
 				Name:        "run",
 				Aliases:     []string{"rn"},
 				Description: "run <connection> <schema> <step>",
 				Usage:       "Run migration on <connection> <schema> for <step> step(s)",
-				Action: func(ctx context.Context, cmd *cli.Command) error {
+				Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
 					n, err := strconv.ParseInt(cmd.Args().Get(2), 10, 0)
 					if err != nil {
 						return fmt.Errorf("invalid migration step %q", cmd.Args().Get(2))
 					}
 
 					return command.NewRun(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1), int(n))
-				},
+				}),
 			},
 			{
 				Name:        "set",
 				Aliases:     []string{"st"},
 				Description: "set <connection> <schema> <version>",
 				Usage:       "Set migration on <connection> <schema> to <version> without running migration file(s)",
-				Action: func(ctx context.Context, cmd *cli.Command) error {
+				Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
 					n, err := strconv.ParseInt(cmd.Args().Get(2), 10, 0)
 					if err != nil {
 						return fmt.Errorf("invalid migration version %q", cmd.Args().Get(2))
 					}
 
 					return command.NewSet(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1), int(n))
-				},
+				}),
 			},
 			{
 				Name:        "migrate",
 				Aliases:     []string{"mg"},
 				Description: "migrate <connection> <schema> <version>",
 				Usage:       "Migrate <connection> <schema> to specific <version>",
-				Action: func(ctx context.Context, cmd *cli.Command) error {
+				Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
 					n, err := strconv.ParseInt(cmd.Args().Get(2), 10, 0)
 					if err != nil {
 						return fmt.Errorf("invalid migration version %q", cmd.Args().Get(2))
 					}
 
 					return command.NewMigrate(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1), int(n))
-				},
+				}),
 			},
 			{
 				Name:        "down",
 				Aliases:     []string{"dw"},
 				Description: "down <connection> <schema>",
 				Usage:       "Downing migration on <connection> <schema>",
-				Action: func(ctx context.Context, cmd *cli.Command) error {
+				Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
 					return command.NewDown(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1))
-				},
+				}),
 			},
 			{
 				Name:        "drop",
 				Aliases:     []string{"dp"},
 				Description: "drop <connection> <schema>",
 				Usage:       "Dropping migration on <connection> <schema>",
-				Action: func(ctx context.Context, cmd *cli.Command) error {
+				Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
 					return command.NewDrop(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1))
-				},
+				}),
 			},
 			{
 				Name:        "clean",
 				Aliases:     []string{"cl"},
 				Description: "clean <connection> <schema>",
 				Usage:       "Clean dirty migration on <connection> <schema>",
-				Action: func(ctx context.Context, cmd *cli.Command) error {
+				Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
 					return command.NewClean(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1))
-				},
+				}),
 			},
 			{
 				Name:        "create",
 				Aliases:     []string{"cr"},
 				Description: "create <schema> <name>",
 				Usage:       "Create new migration files for <schema> with name <name>",
-				Action: func(ctx context.Context, cmd *cli.Command) error {
+				Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
 					return command.NewCreate(cfg).Call(cmd.Args().Get(0), cmd.Args().Get(1))
-				},
+				}),
 			},
 			{
 				Name:    "generate",
@@ -244,7 +256,7 @@ func newApp(load func() (*config.Migration, error)) *cli.Command {
 				},
 				Description: "generate [<schema>] --from <source> [flags]",
 				Usage:       "Generate migrations from a database",
-				Action: func(ctx context.Context, cmd *cli.Command) (err error) {
+				Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) (err error) {
 					connection := cmd.String("from")
 					source, ok := cfg.Connections[connection]
 					if !ok {
@@ -267,16 +279,16 @@ func newApp(load func() (*config.Migration, error)) *cli.Command {
 					}
 
 					return cmdGenerate.CallContext(ctx, connection, cmd.Args().First(), scope)
-				},
+				}),
 			},
 			{
 				Name:        "test",
 				Aliases:     []string{"t"},
 				Description: "test",
 				Usage:       "Test kmt configuration",
-				Action: func(ctx context.Context, cmd *cli.Command) error {
+				Action: withConfig(load, func(ctx context.Context, cmd *cli.Command, cfg *config.Migration) error {
 					return command.NewTest(cfg).Call()
-				},
+				}),
 			},
 			{
 				Name:        "upgrade",
@@ -305,22 +317,11 @@ func newApp(load func() (*config.Migration, error)) *cli.Command {
 		},
 	}
 
-	app.Commands = append(app.Commands, migrationReportCommands(func() *config.Migration { return cfg })...)
+	app.Commands = append(app.Commands, migrationReportCommands(load)...)
 	for _, entry := range app.Commands {
 		action := entry.Action
 		entry.Action = func(ctx context.Context, cmd *cli.Command) error {
 			if err := validateCommandArguments(cmd); err != nil {
-				return err
-			}
-
-			switch cmd.Name {
-			case "help", "about", "upgrade", "compare", "inspect":
-				return action(ctx, cmd)
-			}
-
-			var err error
-			cfg, err = load()
-			if err != nil {
 				return err
 			}
 

@@ -1,6 +1,7 @@
 package command
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,8 +35,8 @@ type MigrationPlan struct {
 }
 
 type migrationStep struct {
-	version int
 	name    string
+	version int
 }
 
 type migrationStateReader func(context.Context, *config.Connection, string) (db.MigrationState, error)
@@ -82,7 +83,7 @@ func loadMigrationSteps(folder, schema string) ([]migrationStep, error) {
 }
 
 func stepsForMigrationFiles(schema string, files []config.MigrationFile) ([]migrationStep, error) {
-	steps := []migrationStep{}
+	steps := make([]migrationStep, 0, len(files)/2)
 	present := make(map[string]bool, len(files))
 	for _, file := range files {
 		if file.Counterpart != "" {
@@ -90,7 +91,7 @@ func stepsForMigrationFiles(schema string, files []config.MigrationFile) ([]migr
 		}
 	}
 
-	found := make(map[int]bool)
+	found := make(map[int]bool, len(files)/2)
 	for _, file := range files {
 		if !present[file.Counterpart] || file.Direction != source.Up {
 			continue
@@ -151,28 +152,39 @@ func latestVersion(steps []migrationStep) *int {
 	return &steps[len(steps)-1].version
 }
 
-func hasVersion(steps []migrationStep, version *int) bool {
-	return version == nil || slices.ContainsFunc(steps, func(step migrationStep) bool {
-		return step.version == *version
+func versionPosition(steps []migrationStep, version *int) (int, bool) {
+	if version == nil {
+		return 0, true
+	}
+
+	index, found := slices.BinarySearchFunc(steps, *version, func(step migrationStep, value int) int {
+		return cmp.Compare(step.version, value)
 	})
+
+	return index + 1, found
 }
 
 func makePlan(row *MigrationPlan, steps []migrationStep, sourceDirty bool) {
-	switch {
-	case row.Current.Dirty || sourceDirty:
+	if row.Current.Dirty || sourceDirty {
 		row.Status = "dirty"
-	case !hasVersion(steps, row.Current.Version) || !hasVersion(steps, row.Desired):
+
+		return
+	}
+
+	current, currentOK := versionPosition(steps, row.Current.Version)
+	desired, desiredOK := versionPosition(steps, row.Desired)
+	switch {
+	case !currentOK || !desiredOK:
 		row.Status = "missing_local_version"
-	case compareVersions(row.Current.Version, row.Desired) > 0:
+	case current > desired:
 		row.Status = "ahead"
-	case compareVersions(row.Current.Version, row.Desired) == 0:
+	case current == desired:
 		row.Status = "up_to_date"
 	default:
 		row.Status = "pending"
-		for _, step := range steps {
-			if compareVersions(&step.version, row.Current.Version) > 0 && compareVersions(&step.version, row.Desired) <= 0 {
-				row.Files = append(row.Files, step.name)
-			}
+		row.Files = make([]string, desired-current)
+		for i, step := range steps[current:desired] {
+			row.Files[i] = step.name
 		}
 	}
 }
@@ -192,9 +204,9 @@ func planMigrations(ctx context.Context, cfg *config.Migration, opts PlanOptions
 	}
 
 	type schemaPlan struct {
-		steps []migrationStep
-		state db.MigrationState
 		err   error
+		state db.MigrationState
+		steps []migrationStep
 	}
 
 	schemas := make(map[string]schemaPlan)

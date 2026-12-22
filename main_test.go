@@ -80,7 +80,16 @@ func TestV3CommandArguments(t *testing.T) {
 }
 
 func TestHelpAboutAndUpgradeWithoutConfig(t *testing.T) {
-	for _, args := range [][]string{{"help"}, {"about"}, {"upgrade", "--help"}} {
+	for _, args := range [][]string{
+		{"help"},
+		{"help", "up"},
+		{"about"},
+		{"a"},
+		{"upgrade", "--help"},
+		{"u", "--help"},
+		{"up", "--help"},
+		{"diff", "--help"},
+	} {
 		app := newApp(func() (*config.Migration, error) {
 			t.Fatal("command loaded configuration")
 
@@ -89,6 +98,55 @@ func TestHelpAboutAndUpgradeWithoutConfig(t *testing.T) {
 		if err := app.Run(t.Context(), append([]string{"kmt"}, args...)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestConfiguredCommandsLoadOnce(t *testing.T) {
+	for _, args := range [][]string{
+		{"sync", "cluster", "public"},
+		{"up", "prod", "public"},
+		{"make", "prod", "public", "--from", "dev"},
+		{"rollback", "prod", "public", "1"},
+		{"run", "prod", "public", "1"},
+		{"set", "prod", "public", "1"},
+		{"migrate", "prod", "public", "1"},
+		{"down", "prod", "public"},
+		{"drop", "prod", "public"},
+		{"clean", "prod", "public"},
+		{"create", "public", "users"},
+		{"generate", "--from", "dev"},
+		{"test"},
+		{"validate"},
+		{"plan", "prod"},
+		{"version", "prod"},
+		{"v", "prod"},
+		{"diff", "prod", "--from", "dev"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			loadErr := errors.New("configuration unavailable")
+			calls := 0
+			app := newApp(func() (*config.Migration, error) {
+				calls++
+
+				return nil, loadErr
+			})
+
+			err := app.Run(t.Context(), append([]string{"kmt"}, args...))
+			if calls != 1 || !errors.Is(err, loadErr) {
+				t.Fatalf("loader called %d times, command returned %v", calls, err)
+			}
+		})
+	}
+}
+
+func TestValidateUsesConfiguredFolder(t *testing.T) {
+	folder := t.TempDir()
+	app := newApp(func() (*config.Migration, error) {
+		return &config.Migration{Folder: folder}, nil
+	})
+
+	if err := app.Run(t.Context(), []string{"kmt", "validate"}); err != nil {
+		t.Fatal(err)
 	}
 }
 
