@@ -25,7 +25,7 @@ Manage PostgreSQL migrations across connections, schemas, and clusters.
 Install KMT v3 from the release tag once it is published.
 
 ```sh
-go install github.com/ad3n/kmt/v3@v3.5.4
+go install github.com/ad3n/kmt/v3@v3.6.0
 kmt help
 ```
 
@@ -64,6 +64,7 @@ To build the current checkout, run `go build -o kmt .`.
 | `risk <target> <schema> [--check]` | Assess pending migrations by target. |
 | `mcp serve` | Serve read-only tools over stdio. |
 | `mcp config <agent>` | Print the project MCP configuration snippet. |
+| `ai [--agent <name>] "<prompt>"` | Run a single prompt through a local agent CLI. Defaults to Codex. |
 | `ai <command>` | Manage KMT skills for Claude Code, Codex, Gemini CLI and Cursor. |
 | `upgrade` | Upgrade the KMT binary. |
 | `about` | Show the installed version. |
@@ -72,6 +73,46 @@ To build the current checkout, run `go build -o kmt .`.
 Use `--format json` with `validate`, `plan`, `diff`, or `version` for CI.
 `generate` accepts `--table`, `--enum`, `--function`, `--view`, `--mview`,
 and `--include-data`.
+
+## Agent prompts
+
+Install and sign in to the agent CLI you want to use. From a trusted project,
+install the matching KMT skill once, then pass one quoted prompt.
+
+```sh
+kmt ai install codex
+kmt ai "Create a migration pair for public.products and lint it. Do not apply it."
+```
+
+Choose another CLI per request. Install its skill with `kmt ai install <agent>`.
+MCP registration is optional.
+
+```sh
+kmt ai --agent codex 'Review the public migrations for data loss'
+kmt ai --agent claude 'Draft a reversible index migration for public.orders'
+kmt ai --agent cursor 'Explain the latest migration pair'
+kmt ai --agent gemini 'Check the local migration files for syntax errors'
+```
+
+| Agent | Local command | Prompt prefix |
+|---|---|---|
+| [Codex](https://developers.openai.com/codex/noninteractive/) (default) | `codex exec --sandbox workspace-write` | `$kmt` |
+| [Claude Code](https://code.claude.com/docs/en/cli-reference) | `claude -p` | Use the KMT migration skill. |
+| Cursor | `cursor-agent -p --output-format text` | Use the KMT migration skill. |
+| [Gemini CLI](https://geminicli.com/docs/cli/headless/) | `gemini -p` | Use the KMT migration skill. |
+
+KMT runs the selected executable from PATH in the current directory, with no
+provider fallback. Cursor prompts require `cursor-agent` even if the editor
+launcher `cursor` is detected. KMT forwards stdout, stderr and normal agent
+exit codes. Use single quotes in your shell to keep dollar signs literal.
+The exact names of management commands such as `list` and `install` remain
+reserved. Use `kmt ai` without arguments for help.
+
+Prompt dispatch does not load Kmtfile.yml or install anything. The agent may
+use a remote model, read project files, run commands or write changes under
+its own permissions. Review those permissions first. Keep credentials out
+of prompts, which may appear in shell history and process listings. Run
+migration tasks in the project containing Kmtfile.yml.
 
 ## Agent skills
 

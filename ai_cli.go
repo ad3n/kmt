@@ -2,7 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strings"
 
 	"github.com/ad3n/kmt/v3/pkg/ai"
 	"github.com/urfave/cli/v3"
@@ -10,8 +15,13 @@ import (
 
 func aiCommand() *cli.Command {
 	return &cli.Command{
-		Name:  "ai",
-		Usage: "Manage bundled KMT skills for Claude Code, Codex, Cursor and Gemini CLI offline",
+		Name:      "ai",
+		Usage:     "Send one prompt to an agent CLI or manage KMT skills offline",
+		UsageText: "kmt ai [--agent codex|claude|cursor|gemini] \"<prompt>\"\n   kmt ai <command> [options]",
+		Action:    runPrompt,
+		Flags: []cli.Flag{
+			&cli.StringFlag{Name: "agent", Value: "codex", Usage: "Agent CLI for prompts (codex, claude, cursor, gemini)", OnlyOnce: true},
+		},
 		Commands: []*cli.Command{
 			aiAction("list", "List supported agents and CLI detection"),
 			aiAction("doctor", "Check CLI detection and skill health"),
@@ -21,6 +31,28 @@ func aiCommand() *cli.Command {
 			aiAction("uninstall", "Remove the managed skill for named agents"),
 		},
 	}
+}
+
+func runPrompt(ctx context.Context, cmd *cli.Command) error {
+	if cmd.NArg() == 0 && !cmd.IsSet("agent") {
+		return cli.ShowCommandHelp(ctx, cmd.Root(), "ai")
+	}
+
+	prompt := cmd.Args().First()
+	if cmd.NArg() != 1 || strings.TrimSpace(prompt) == "" {
+		return errors.New(`usage: kmt ai [--agent codex|claude|cursor|gemini] "<prompt>"`)
+	}
+
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+
+	err := ai.Prompt(ctx, cmd.String("agent"), prompt, cmd.Writer, cmd.ErrWriter)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() > 0 {
+		return cli.Exit(err, exit.ExitCode())
+	}
+
+	return err
 }
 
 func aiAction(name, usage string) *cli.Command {
@@ -64,6 +96,10 @@ func aiAction(name, usage string) *cli.Command {
 }
 
 func runAI(_ context.Context, cmd *cli.Command) error {
+	if cmd.IsSet("agent") {
+		return errors.New("--agent is only valid for prompts")
+	}
+
 	format := cmd.String("format")
 	if format != "text" && format != "json" {
 		return fmt.Errorf("unsupported output format %q", format)

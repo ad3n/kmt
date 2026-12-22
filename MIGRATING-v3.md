@@ -51,7 +51,7 @@ their behavior. Use each command after the corresponding tag is available.
 
 ```sh
 GOBIN="$(pwd)/bin/v2" go install github.com/ad3n/kmt/v2@v2.7.3
-GOBIN="$(pwd)/bin/v3" go install github.com/ad3n/kmt/v3@v3.5.4
+GOBIN="$(pwd)/bin/v3" go install github.com/ad3n/kmt/v3@v3.6.0
 ```
 
 To roll back the CLI, run the pinned v2 binary and
