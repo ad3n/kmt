@@ -18,14 +18,14 @@ Manage PostgreSQL migrations across connections, schemas, and clusters.
 
 - Auto clean dirty migration
 
-- Offline KMT skill installation for Claude Code and Codex
+- Offline KMT skill installation for Claude Code, Codex, Gemini CLI and Cursor
 
 ## Install
 
 Install KMT v3 from the release tag once it is published.
 
 ```sh
-go install github.com/ad3n/kmt/v3@v3.1.0
+go install github.com/ad3n/kmt/v3@v3.2.0
 kmt help
 ```
 
@@ -58,7 +58,7 @@ To build the current checkout, run `go build -o kmt .`.
 | `clean <connection> <schema>` | Recover a dirty migration. |
 | `drop <connection> <schema>` | Drop migrations for a connection and schema. |
 | `test` | Test the configuration. |
-| `ai <command>` | Manage KMT skills for Claude Code and Codex. |
+| `ai <command>` | Manage KMT skills for Claude Code, Codex, Gemini CLI and Cursor. |
 | `upgrade` | Upgrade the KMT binary. |
 | `about` | Show the installed version. |
 | `help [<command>]` | Show command usage. |
@@ -69,10 +69,11 @@ and `--include-data`.
 
 ## Agent skills
 
-From your project directory, install the bundled KMT instructions for one or both agents.
+From your project directory, install the bundled KMT instructions for one or more agents.
 
 ```sh
 kmt ai list
+kmt ai doctor
 kmt ai install claude codex --dry-run
 kmt ai install claude codex
 kmt ai status --format json
@@ -81,6 +82,8 @@ kmt ai status --format json
 | Agent | Project skill | Global skill (`--global` or `-g`) |
 | --- | --- | --- |
 | Claude Code | `.claude/skills/kmt/SKILL.md` | `~/.claude/skills/kmt/SKILL.md` |
+| Gemini CLI | `.gemini/skills/kmt/SKILL.md` | `~/.gemini/skills/kmt/SKILL.md` |
+| Cursor | `.cursor/skills/kmt/SKILL.md` | `~/.cursor/skills/kmt/SKILL.md` |
 | Codex | `.agents/skills/kmt/SKILL.md` | `~/.agents/skills/kmt/SKILL.md` |
 
 The default scope is the current directory (`--project`). Use `kmt ai install codex -g`
@@ -88,15 +91,20 @@ for a personal installation across projects. Explicit names work even before the
 agent CLI is installed. `kmt ai install --all` selects the supported executables
 found on PATH. Detection checks availability only and never launches an agent.
 
+Use `kmt ai install gemini cursor` for Gemini CLI and Cursor. Detection accepts
+either `cursor` or `cursor-agent`. Run `kmt ai doctor [agent...]` for local setup advice.
+Some agents also discover skills in `.agents/skills`. Check for overlapping installations
+if a different copy is selected. Status and doctor inspect each designated path.
+
 Start a new agent session with KMT on PATH. Try `/kmt` in Claude Code or
 `$kmt` in Codex with a request such as “Validate the public migration pairs and
 summarize any problems without changing the database.”
 
-- `kmt ai status [claude] [codex]` checks the selected scope. Omit names to inspect both.
+- `kmt ai status [agent...]` checks the selected scope. Omit names to inspect all four.
 - `kmt ai update` refreshes existing installations from the current binary after a KMT upgrade. Optionally specify agent names. Use `--global` to refresh personal skills.
 - `kmt ai uninstall claude` removes only the managed skill and preserves other files.
 - Use `--dry-run` with install, update or uninstall to preview changes. Review local edits before using `--force` to replace or remove a modified managed file. Unmanaged files and symlinks are refused even with `--force`.
-- All five commands support `--format json`. The status describes the current file, and the action describes a completed or proposed change.
+- All six commands support `--format json`. The status describes the current file, and the action describes a completed or proposed change.
 
 Skill management runs offline without a Kmtfile, API key, database connection or model.
 The agent controls its own model access and permissions. Skill instructions guide

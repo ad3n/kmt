@@ -39,7 +39,7 @@ func TestUpdateAndUninstall(t *testing.T) {
 	writeFixture(t, extra, "user file")
 
 	rows, err := Run("update", nil, Options{DryRun: true})
-	if err != nil || len(rows) != 2 || rows[0].Status != "outdated" || rows[0].Action != "update" || rows[1].Action != "" {
+	if err != nil || len(rows) != 4 || rows[0].Status != "outdated" || rows[0].Action != "update" || rows[1].Action != "" {
 		t.Fatalf("preview: %+v, %v", rows, err)
 	}
 

@@ -44,7 +44,7 @@ func TestOfflineSkills(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 
 	rows, err := runSkillCLI(t, "list")
-	if err != nil || len(rows) != 2 || rows[0].Detected || rows[1].Detected {
+	if err != nil || len(rows) != 4 || rows[0].Detected || rows[1].Detected {
 		t.Fatalf("list: %+v, %v", rows, err)
 	}
 
@@ -77,11 +77,11 @@ func TestOfflineSkills(t *testing.T) {
 
 	for _, args := range [][]string{{"install", "claude", "codex"}, {"update"}, {"status"}} {
 		rows, err := runSkillCLI(t, args...)
-		if err != nil || len(rows) != 2 {
+		if err != nil || len(rows) < 2 {
 			t.Fatalf("%v: %+v, %v", args, rows, err)
 		}
 
-		for _, row := range rows {
+		for _, row := range rows[:2] {
 			if row.Action != "" || row.Status != "installed" || row.Version != config.VERSION_STRING {
 				t.Fatalf("unexpected change: %+v", row)
 			}
@@ -123,5 +123,32 @@ func TestSkillAgentSelection(t *testing.T) {
 	rows, err := runSkillCLI(t, "install", "--all")
 	if err != nil || len(rows) != 1 || rows[0].Agent != "claude" || !rows[0].Detected || rows[0].Action != "install" {
 		t.Fatalf("detected agents: %+v, %v", rows, err)
+	}
+}
+
+func TestMultiAgentDoctor(t *testing.T) {
+	t.Chdir(t.TempDir())
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	for _, name := range []string{"gemini", "cursor-agent", "kmt"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rows, err := runSkillCLI(t, "install", "--all")
+	if err != nil || len(rows) != 2 || rows[0].Agent != "cursor" || rows[1].Agent != "gemini" {
+		t.Fatalf("unexpected selection: %+v, %v", rows, err)
+	}
+
+	rows, err = runSkillCLI(t, "doctor")
+	if err != nil || len(rows) != 4 || len(rows[0].Advice) == 0 {
+		t.Fatalf("missing advice: %+v, %v", rows, err)
+	}
+
+	for _, row := range rows[2:] {
+		if row.Path != filepath.Join("."+row.Agent, "skills", "kmt", "SKILL.md") || len(row.Advice) != 0 || row.Status != "installed" {
+			t.Fatalf("unexpected diagnosis: %+v", row)
+		}
 	}
 }

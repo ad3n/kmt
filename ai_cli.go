@@ -11,9 +11,10 @@ import (
 func aiCommand() *cli.Command {
 	return &cli.Command{
 		Name:  "ai",
-		Usage: "Manage bundled KMT skills for Claude Code and Codex offline",
+		Usage: "Manage bundled KMT skills for Claude Code, Codex, Cursor and Gemini CLI offline",
 		Commands: []*cli.Command{
 			aiAction("list", "List supported agents and CLI detection"),
+			aiAction("doctor", "Check CLI detection and skill health"),
 			aiAction("status", "Inspect skill installations"),
 			aiAction("install", "Install the bundled skill for named agents or --all"),
 			aiAction("update", "Refresh installed skills from this binary"),
@@ -34,12 +35,12 @@ func aiAction(name, usage string) *cli.Command {
 		return cmd
 	}
 
-	cmd.ArgsUsage = "[claude] [codex]"
+	cmd.ArgsUsage = "[claude] [codex] [cursor] [gemini]"
 	cmd.Flags = append(cmd.Flags,
 		&cli.BoolFlag{Name: "global", Aliases: []string{"g"}, Usage: "Use the user home directory"},
 		&cli.BoolFlag{Name: "project", Usage: "Use the current directory (default)"},
 	)
-	if name == "status" {
+	if name == "status" || name == "doctor" {
 		return cmd
 	}
 
@@ -93,6 +94,10 @@ func runAI(_ context.Context, cmd *cli.Command) error {
 
 		if row.DryRun {
 			line += " (dry run)"
+		}
+
+		for _, advice := range row.Advice {
+			line += "\n  " + advice
 		}
 
 		if _, err := fmt.Fprintln(cmd.Writer, line); err != nil {

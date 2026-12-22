@@ -24,6 +24,8 @@ var (
 	agents = map[string]string{
 		"claude": ".claude",
 		"codex":  ".agents",
+		"cursor": ".cursor",
+		"gemini": ".gemini",
 	}
 )
 
@@ -36,15 +38,52 @@ type (
 	}
 
 	Result struct {
-		Agent    string `json:"agent"`
-		Path     string `json:"path,omitempty"`
-		Status   string `json:"status,omitempty"`
-		Version  string `json:"version,omitempty"`
-		Action   string `json:"action,omitempty"`
-		Detected bool   `json:"detected"`
-		DryRun   bool   `json:"dry_run,omitempty"`
+		Agent    string   `json:"agent"`
+		Path     string   `json:"path,omitempty"`
+		Status   string   `json:"status,omitempty"`
+		Version  string   `json:"version,omitempty"`
+		Action   string   `json:"action,omitempty"`
+		Advice   []string `json:"advice,omitempty"`
+		Detected bool     `json:"detected"`
+		DryRun   bool     `json:"dry_run,omitempty"`
 	}
 )
+
+func detect(agent string) bool {
+	if _, err := exec.LookPath(agent); err == nil {
+		return true
+	}
+
+	if agent == "cursor" {
+		_, err := exec.LookPath("cursor-agent")
+
+		return err == nil
+	}
+
+	return false
+}
+
+func diagnose(row Result) []string {
+	var advice []string
+	if !row.Detected {
+		advice = append(advice, "CLI not found on PATH, check your agent installation")
+	}
+
+	if _, err := exec.LookPath("kmt"); err != nil {
+		advice = append(advice, "Add kmt to PATH so agents can run migration commands")
+	}
+
+	switch row.Status {
+	case "missing":
+		advice = append(advice, "Install the skill in this scope")
+	case "outdated":
+		advice = append(advice, "Run kmt ai update in this scope")
+	case "modified", "unmanaged":
+		advice = append(advice, "Review the local skill before replacing it")
+	}
+
+	return advice
+}
 
 func selectAgents(operation string, names []string, opts Options) ([]Result, error) {
 	if opts.All && (operation != "install" || len(names) > 0) {
@@ -58,16 +97,16 @@ func selectAgents(operation string, names []string, opts Options) ([]Result, err
 		}
 	case "install", "uninstall":
 		if len(names) == 0 && !opts.All {
-			return nil, fmt.Errorf("kmt ai %s requires an agent name (claude or codex)", operation)
+			return nil, fmt.Errorf("kmt ai %s requires an agent name (claude, codex, cursor or gemini)", operation)
 		}
-	case "update", "status":
+	case "update", "status", "doctor":
 	default:
 		return nil, fmt.Errorf("unknown skill operation %q", operation)
 	}
 
 	for _, name := range names {
 		if _, ok := agents[name]; !ok {
-			return nil, fmt.Errorf("unsupported agent %q (choose claude or codex)", name)
+			return nil, fmt.Errorf("unsupported agent %q (choose claude, codex, cursor or gemini)", name)
 		}
 	}
 
@@ -77,12 +116,12 @@ func selectAgents(operation string, names []string, opts Options) ([]Result, err
 			continue
 		}
 
-		_, lookupErr := exec.LookPath(agent)
-		if opts.All && lookupErr != nil {
+		detected := detect(agent)
+		if opts.All && !detected {
 			continue
 		}
 
-		row := Result{Agent: agent, Detected: lookupErr == nil, DryRun: opts.DryRun}
+		row := Result{Agent: agent, Detected: detected, DryRun: opts.DryRun}
 		if operation != "list" {
 			row.Path = filepath.Join(agents[agent], "skills", "kmt", "SKILL.md")
 		}
@@ -91,7 +130,7 @@ func selectAgents(operation string, names []string, opts Options) ([]Result, err
 	}
 
 	if len(results) == 0 {
-		return nil, errors.New("no supported agents found on PATH, specify claude or codex explicitly")
+		return nil, errors.New("no supported agents found on PATH, specify claude, codex, cursor or gemini explicitly")
 	}
 
 	return results, nil
@@ -122,6 +161,12 @@ func Run(operation string, names []string, opts Options) (results []Result, err 
 		row.Status, row.Version, err = inspect(root, row.Path)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", row.Path, err)
+		}
+
+		if operation == "doctor" {
+			row.Advice = diagnose(*row)
+
+			continue
 		}
 
 		row.Action, err = action(operation, row.Status, opts.Force)
