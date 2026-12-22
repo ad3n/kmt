@@ -329,6 +329,8 @@ func newApp(load configLoader) *cli.Command {
 		}
 	}
 
+	app.Commands = append(app.Commands, aiCommand())
+
 	return app
 }
 
