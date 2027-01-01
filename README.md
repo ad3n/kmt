@@ -22,14 +22,16 @@ Manage PostgreSQL migrations across connections, schemas, and clusters.
 
 ## Install
 
-Install KMT v3 from the release tag once it is published.
+Install KMT v3.7.0 once the release tag is published.
 
 ```sh
-go install github.com/ad3n/kmt/v3@v3.6.0
+go install github.com/ad3n/kmt/v3@v3.7.0
 kmt help
 ```
 
 To build the current checkout, run `go build -o kmt .`.
+
+See the [v3.7.0 release notes](RELEASE-v3.7.0.md) for OpenCode setup and upgrade details.
 
 ## Upgrade
 
@@ -95,8 +97,8 @@ kmt ai --agent cursor 'Explain the latest migration pair'
 kmt ai --agent gemini 'Check the local migration files for syntax errors'
 ```
 
-To use OpenCode, [build KMT from this checkout](#install), put `kmt` and
-`opencode` on PATH, then select OpenCode explicitly.
+OpenCode support starts with KMT v3.7.0. [Install KMT or build this checkout](#install),
+put `kmt` and `opencode` on PATH, then select OpenCode explicitly.
 
 ```sh
 kmt ai install opencode
