@@ -44,7 +44,7 @@ func TestOfflineSkills(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 
 	rows, err := runSkillCLI(t, "list")
-	if err != nil || len(rows) != 4 || rows[0].Detected || rows[1].Detected {
+	if err != nil || len(rows) != 5 || rows[0].Detected || rows[1].Detected || rows[4].Agent != "opencode" || rows[4].Detected {
 		t.Fatalf("list: %+v, %v", rows, err)
 	}
 
@@ -151,11 +151,11 @@ func TestMultiAgentDoctor(t *testing.T) {
 	}
 
 	rows, err = runSkillCLI(t, "doctor")
-	if err != nil || len(rows) != 4 || len(rows[0].Advice) == 0 {
+	if err != nil || len(rows) != 5 || len(rows[0].Advice) == 0 || rows[4].Agent != "opencode" || rows[4].Detected || rows[4].Status != "missing" || len(rows[4].Advice) == 0 {
 		t.Fatalf("missing advice: %+v, %v", rows, err)
 	}
 
-	for _, row := range rows[2:] {
+	for _, row := range rows[2:4] {
 		if row.Path != filepath.Join("."+row.Agent, "skills", "kmt", "SKILL.md") || len(row.Advice) != 0 || row.Status != "installed" {
 			t.Fatalf("unexpected diagnosis: %+v", row)
 		}
@@ -164,7 +164,16 @@ func TestMultiAgentDoctor(t *testing.T) {
 
 func TestMCPRegistration(t *testing.T) {
 	t.Chdir(t.TempDir())
-	for _, name := range []string{"claude", "codex", "gemini", "cursor"} {
+	home := t.TempDir()
+	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "APPDATA"} {
+		t.Setenv(key, home)
+	}
+
+	for _, key := range []string{"OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR"} {
+		t.Setenv(key, "")
+	}
+
+	for _, name := range []string{"claude", "codex", "gemini", "cursor", "opencode"} {
 		path, snippet, err := ai.MCPConfig(name)
 		if err != nil {
 			t.Fatal(err)

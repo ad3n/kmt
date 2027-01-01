@@ -27,10 +27,11 @@ var (
 	template string
 
 	agents = map[string]string{
-		"claude": ".claude",
-		"codex":  ".agents",
-		"cursor": ".cursor",
-		"gemini": ".gemini",
+		"claude":   ".claude",
+		"codex":    ".agents",
+		"cursor":   ".cursor",
+		"gemini":   ".gemini",
+		"opencode": ".opencode",
 	}
 )
 
@@ -144,7 +145,7 @@ func selectAgents(operation string, names []string, opts Options) ([]Result, err
 		}
 	case "install", "uninstall":
 		if len(names) == 0 && !opts.All {
-			return nil, fmt.Errorf("kmt ai %s requires an agent name (claude, codex, cursor or gemini)", operation)
+			return nil, fmt.Errorf("kmt ai %s requires an agent name (claude, codex, cursor, gemini or opencode)", operation)
 		}
 	case "update", "status", "doctor":
 	default:
@@ -153,7 +154,7 @@ func selectAgents(operation string, names []string, opts Options) ([]Result, err
 
 	for _, name := range names {
 		if _, ok := agents[name]; !ok {
-			return nil, fmt.Errorf("unsupported agent %q (choose claude, codex, cursor or gemini)", name)
+			return nil, fmt.Errorf("unsupported agent %q (choose claude, codex, cursor, gemini or opencode)", name)
 		}
 	}
 
@@ -177,7 +178,7 @@ func selectAgents(operation string, names []string, opts Options) ([]Result, err
 	}
 
 	if len(results) == 0 {
-		return nil, errors.New("no supported agents found on PATH, specify claude, codex, cursor or gemini explicitly")
+		return nil, errors.New("no supported agents found on PATH, specify claude, codex, cursor, gemini or opencode explicitly")
 	}
 
 	return results, nil
@@ -195,7 +196,7 @@ func Run(operation string, names []string, opts Options) (results []Result, err 
 
 	base := "."
 	if opts.Global {
-		base, err = os.UserHomeDir()
+		base, err = globalSkillPaths(results)
 		if err != nil {
 			return nil, err
 		}
@@ -285,6 +286,67 @@ func Run(operation string, names []string, opts Options) (results []Result, err 
 	}
 
 	return results, nil
+}
+
+func openCodeConfigDir() (string, error) {
+	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
+		return filepath.Abs(filepath.Join(dir, "opencode"))
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(home, ".config", "opencode"), nil
+}
+
+func globalSkillPaths(rows []Result) (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+
+	index := slices.IndexFunc(rows, func(row Result) bool { return row.Agent == "opencode" })
+	if index < 0 {
+		return home, nil
+	}
+
+	opencode, err := openCodeConfigDir()
+	if err != nil {
+		return "", err
+	}
+
+	directory, err := filepath.Rel(home, opencode)
+	base := home
+	if err != nil || !filepath.IsLocal(directory) {
+		if len(rows) != 1 {
+			return "", errors.New("manage OpenCode separately when its configuration is outside the home directory")
+		}
+
+		base = filepath.Dir(opencode)
+		for {
+			_, err := os.Stat(base)
+			if err == nil {
+				break
+			}
+
+			if !errors.Is(err, os.ErrNotExist) || filepath.Dir(base) == base {
+				return "", err
+			}
+
+			base = filepath.Dir(base)
+		}
+
+		directory, err = filepath.Rel(base, opencode)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	rows[index].Path = filepath.Join(directory, "skills", "kmt", "SKILL.md")
+
+	return base, nil
 }
 
 func action(operation, status string, force bool) (string, error) {

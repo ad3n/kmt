@@ -96,8 +96,7 @@ func (s *sync) syncConnection(target *config.Connection, name, schema string) (e
 		return errors.Join(upErr, err)
 	}
 
-	var wasDirty gomigrate.ErrDirty
-	if errors.As(upErr, &wasDirty) {
+	if _, ok := errors.AsType[gomigrate.ErrDirty](upErr); ok {
 		return nil
 	}
 

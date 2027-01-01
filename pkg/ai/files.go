@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -34,7 +35,7 @@ type (
 
 func inspectPath(root *os.Root, path string) (fs.FileInfo, error) {
 	part := ""
-	for _, name := range strings.Split(path, string(filepath.Separator)) {
+	for name := range strings.SplitSeq(path, string(filepath.Separator)) {
 		part = filepath.Join(part, name)
 		info, err := root.Lstat(part)
 		if errors.Is(err, os.ErrNotExist) {
@@ -95,7 +96,7 @@ func (b *batch) prepare(c *change) error {
 	}
 
 	dir := ""
-	for _, part := range strings.Split(filepath.Dir(c.path), string(filepath.Separator)) {
+	for part := range strings.SplitSeq(filepath.Dir(c.path), string(filepath.Separator)) {
 		dir = filepath.Join(dir, part)
 		if dir == "." {
 			continue
@@ -171,8 +172,7 @@ func (b *batch) commit(c *change) error {
 }
 
 func (b *batch) finish(done int, failed bool) (err error) {
-	for i := len(b.changes) - 1; i >= 0; i-- {
-		c := b.changes[i]
+	for i, c := range slices.Backward(b.changes) {
 		if failed && i < done {
 			if c.backup != "" {
 				if restore := b.root.Rename(c.backup, c.path); restore != nil {
@@ -195,8 +195,8 @@ func (b *batch) finish(done int, failed bool) (err error) {
 	}
 
 	if failed {
-		for i := len(b.dirs) - 1; i >= 0; i-- {
-			err = errors.Join(err, b.root.Remove(b.dirs[i]))
+		for _, dir := range slices.Backward(b.dirs) {
+			err = errors.Join(err, b.root.Remove(dir))
 		}
 	}
 

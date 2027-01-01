@@ -55,8 +55,7 @@ func TestMigrationReportsIgnorePairsCompletedAfterOpeningSnapshot(t *testing.T) 
 
 						got, err = cmd.Report("source", "public")
 						if duplicate {
-							var duplicateErr source.ErrDuplicateMigration
-							if !errors.As(err, &duplicateErr) {
+							if _, ok := errors.AsType[source.ErrDuplicateMigration](err); !ok {
 								t.Fatalf("fresh report error = %v, want duplicate migration", err)
 							}
 
@@ -83,8 +82,7 @@ func TestMigrationReportsIgnorePairsCompletedAfterOpeningSnapshot(t *testing.T) 
 
 					got, err = cmd.Report("source", "target", "public")
 					if duplicate {
-						var duplicateErr source.ErrDuplicateMigration
-						if !errors.As(err, &duplicateErr) {
+						if _, ok := errors.AsType[source.ErrDuplicateMigration](err); !ok {
 							t.Fatalf("fresh report error = %v, want duplicate migration", err)
 						}
 

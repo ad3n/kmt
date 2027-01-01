@@ -17,10 +17,10 @@ func aiCommand() *cli.Command {
 	return &cli.Command{
 		Name:      "ai",
 		Usage:     "Send one prompt to an agent CLI or manage KMT skills offline",
-		UsageText: "kmt ai [--agent codex|claude|cursor|gemini] \"<prompt>\"\n   kmt ai <command> [options]",
+		UsageText: "kmt ai [--agent codex|claude|cursor|gemini|opencode] \"<prompt>\"\n   kmt ai <command> [options]",
 		Action:    runPrompt,
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "agent", Value: "codex", Usage: "Agent CLI for prompts (codex, claude, cursor, gemini)", OnlyOnce: true},
+			&cli.StringFlag{Name: "agent", Value: "codex", Usage: "Agent CLI for prompts (codex, claude, cursor, gemini, opencode)", OnlyOnce: true},
 		},
 		Commands: []*cli.Command{
 			aiAction("list", "List supported agents and CLI detection"),
@@ -40,7 +40,7 @@ func runPrompt(ctx context.Context, cmd *cli.Command) error {
 
 	prompt := cmd.Args().First()
 	if cmd.NArg() != 1 || strings.TrimSpace(prompt) == "" {
-		return errors.New(`usage: kmt ai [--agent codex|claude|cursor|gemini] "<prompt>"`)
+		return errors.New(`usage: kmt ai [--agent codex|claude|cursor|gemini|opencode] "<prompt>"`)
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
@@ -67,7 +67,7 @@ func aiAction(name, usage string) *cli.Command {
 		return cmd
 	}
 
-	cmd.ArgsUsage = "[claude] [codex] [cursor] [gemini]"
+	cmd.ArgsUsage = "[claude] [codex] [cursor] [gemini] [opencode]"
 	cmd.Flags = append(cmd.Flags,
 		&cli.BoolFlag{Name: "global", Aliases: []string{"g"}, Usage: "Use the user home directory"},
 		&cli.BoolFlag{Name: "project", Usage: "Use the current directory (default)"},
@@ -124,29 +124,30 @@ func runAI(_ context.Context, cmd *cli.Command) error {
 	}
 
 	for _, row := range rows {
-		line := fmt.Sprintf("%s  detected=%t", row.Agent, row.Detected)
+		var line strings.Builder
+		line.WriteString(fmt.Sprintf("%s  detected=%t", row.Agent, row.Detected))
 		if row.Path != "" {
-			line += "  " + row.Status
+			line.WriteString("  " + row.Status)
 			if row.Version != "" {
-				line += " " + row.Version
+				line.WriteString(" " + row.Version)
 			}
 
-			line += "  " + row.Path
+			line.WriteString("  " + row.Path)
 		}
 
 		if row.Action != "" {
-			line += "  action=" + row.Action
+			line.WriteString("  action=" + row.Action)
 		}
 
 		if row.DryRun {
-			line += " (dry run)"
+			line.WriteString(" (dry run)")
 		}
 
 		for _, advice := range row.Advice {
-			line += "\n  " + advice
+			line.WriteString("\n  " + advice)
 		}
 
-		if _, err := fmt.Fprintln(cmd.Writer, line); err != nil {
+		if _, err := fmt.Fprintln(cmd.Writer, line.String()); err != nil {
 			return err
 		}
 	}

@@ -58,8 +58,7 @@ func main() {
 	})
 	if err := app.Run(context.Background(), os.Args); err != nil {
 		fmt.Fprintln(app.ErrWriter, err)
-		var exit cli.ExitCoder
-		if errors.As(err, &exit) {
+		if exit, ok := errors.AsType[cli.ExitCoder](err); ok {
 			os.Exit(exit.ExitCode())
 		}
 

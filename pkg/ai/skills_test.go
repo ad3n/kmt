@@ -1,9 +1,11 @@
 package ai
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,7 +42,7 @@ func TestUpdateAndUninstall(t *testing.T) {
 	writeFixture(t, extra, "user file")
 
 	rows, err := Run("update", nil, Options{DryRun: true})
-	if err != nil || len(rows) != 4 || rows[0].Status != "outdated" || rows[0].Action != "update" || rows[1].Action != "" {
+	if err != nil || len(rows) != 5 || rows[0].Status != "outdated" || rows[0].Action != "update" || rows[1].Action != "" || rows[4].Agent != "opencode" || rows[4].Action != "" {
 		t.Fatalf("preview: %+v, %v", rows, err)
 	}
 
@@ -210,6 +212,216 @@ func TestMCPNeedsOwnership(t *testing.T) {
 
 		checkFile(t, path, snippet)
 	}
+}
+
+func TestOpenCodeProjectConfigConflicts(t *testing.T) {
+	paths := []string{"opencode.json", "opencode.jsonc", filepath.Join(".opencode", "opencode.json"), filepath.Join(".opencode", "opencode.jsonc")}
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			const existing = `{"mcp":{"servers":{"kmt":{"type":"local","command":["existing"]}}}}`
+			writeFixture(t, path, existing)
+			if _, err := Run("install", []string{"opencode"}, Options{Force: true, MCP: true}); err == nil || !strings.Contains(err.Error(), "kmt mcp config opencode") {
+				t.Fatalf("expected manual merge for %s, got %v", path, err)
+			}
+
+			checkFile(t, path, existing)
+			for _, candidate := range paths {
+				if candidate != path {
+					if _, err := os.Stat(candidate); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("created conflicting config %s: %v", candidate, err)
+					}
+				}
+			}
+
+			if _, err := os.Stat(filepath.Join(".opencode", "skills")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("failed registration wrote a skill: %v", err)
+			}
+		})
+	}
+}
+
+func TestOpenCodeMCPSnippet(t *testing.T) {
+	_, snippet, err := MCPConfig("opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var settings struct {
+		MCP struct {
+			Servers map[string]struct {
+				Type    string
+				Command []string
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(snippet), &settings); err != nil {
+		t.Fatal(err)
+	}
+
+	server := settings.MCP.Servers["kmt"]
+	if server.Type != "local" || !slices.Equal(server.Command, []string{"kmt", "mcp", "serve"}) {
+		t.Fatalf("unexpected OpenCode MCP server: %+v", server)
+	}
+}
+
+func TestOpenCodeInheritedMCPConflict(t *testing.T) {
+	parent := t.TempDir()
+	project := filepath.Join(parent, "project")
+	if err := os.Mkdir(project, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(project)
+	for _, key := range []string{"OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR"} {
+		t.Setenv(key, "")
+	}
+
+	path := filepath.Join(parent, ".opencode", "opencode.jsonc")
+	const existing = `{"mcp":{"servers":{"kmt":{"type":"local","command":["existing"]}}}}`
+	writeFixture(t, path, existing)
+	if _, err := Run("install", []string{"opencode"}, Options{MCP: true}); err == nil || !strings.Contains(err.Error(), "inherited KMT MCP server") {
+		t.Fatalf("expected inherited config conflict, got %v", err)
+	}
+
+	checkFile(t, path, existing)
+	destination, _, err := MCPConfig("opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("created a config that shadows an inherited server: %v", err)
+	}
+
+	t.Run("symlinked working directory", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "project-link")
+		if err := os.Symlink(project, link); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+
+		t.Chdir(link)
+		if _, err := Run("install", []string{"opencode"}, Options{MCP: true}); err == nil || !strings.Contains(err.Error(), "inherited KMT MCP server") {
+			t.Fatalf("expected a conflict from the physical parent, got %v", err)
+		}
+
+		if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("created a config that shadows an inherited server: %v", err)
+		}
+	})
+}
+
+func TestOpenCodeRefusesInheritedConfigSubstitutions(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		location string
+		body     string
+	}{
+		{
+			name:     "environment server name",
+			location: "parent/opencode.json",
+			body:     `{"mcp":{"servers":{"{env:KMT_TEST_SERVER_ID}":{"type":"local","command":["existing"]}}}}`,
+		},
+		{
+			name:     "file server name",
+			location: "xdg/opencode/opencode.jsonc",
+			body:     `{"mcp":{"servers":{"{file:server-id}":{"type":"local","command":["existing"]}}}}`,
+		},
+		{
+			name:     "environment section name",
+			location: "parent/opencode.json",
+			body:     `{"{env:KMT_TEST_SECTION}":{"servers":{"kmt":{"type":"local","command":["existing"]}}}}`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			project := filepath.Join(root, "parent", "project")
+			if err := os.MkdirAll(project, 0755); err != nil {
+				t.Fatal(err)
+			}
+
+			t.Chdir(project)
+			for _, key := range []string{"OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR"} {
+				t.Setenv(key, "")
+			}
+
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "xdg"))
+			t.Setenv("KMT_TEST_SERVER_ID", "kmt")
+			t.Setenv("KMT_TEST_SECTION", "mcp")
+			inherited := filepath.Join(root, filepath.FromSlash(test.location))
+			writeFixture(t, inherited, test.body)
+			if test.name == "file server name" {
+				writeFixture(t, filepath.Join(filepath.Dir(inherited), "server-id"), "kmt")
+			}
+
+			if _, err := Run("install", []string{"opencode"}, Options{MCP: true, Force: true}); err == nil || !strings.Contains(err.Error(), "kmt mcp config opencode") {
+				t.Fatalf("expected automatic registration to be refused with manual merge guidance, got %v", err)
+			}
+
+			checkFile(t, inherited, test.body)
+			for _, path := range []string{".opencode", ".kmt"} {
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("refused registration wrote %s: %v", path, err)
+				}
+			}
+
+			if _, err := Run("install", []string{"opencode"}, Options{}); err != nil {
+				t.Fatalf("skill-only install failed: %v", err)
+			}
+
+			checkFile(t, filepath.Join(".opencode", "skills", "kmt", "SKILL.md"), skill(config.VERSION_STRING))
+			if _, err := os.Stat(filepath.Join(".opencode", "opencode.jsonc")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("skill-only install registered MCP: %v", err)
+			}
+		})
+	}
+}
+
+func TestOpenCodeGlobalSkill(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	rows, err := Run("install", []string{"opencode"}, Options{Global: true})
+	path := filepath.Join(home, ".config", "opencode", "skills", "kmt", "SKILL.md")
+	if err != nil || len(rows) != 1 || rows[0].Path != path {
+		t.Fatalf("unexpected global install: %+v, %v", rows, err)
+	}
+
+	checkFile(t, path, skill(config.VERSION_STRING))
+	if _, err := os.Stat(filepath.Join(home, ".config", "opencode", "opencode.jsonc")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("skill install unexpectedly registered MCP: %v", err)
+	}
+}
+
+func TestOpenCodeGlobalSkillUsesXDG(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	configDir := filepath.Join(t.TempDir(), "custom")
+	t.Setenv("XDG_CONFIG_HOME", configDir)
+	if _, err := Run("install", []string{"opencode"}, Options{Global: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	checkFile(t, filepath.Join(configDir, "opencode", "skills", "kmt", "SKILL.md"), skill(config.VERSION_STRING))
+	if _, err := os.Stat(filepath.Join(home, ".config", "opencode")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("skill install used the default config directory: %v", err)
+	}
+
+	for _, key := range []string{"OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR"} {
+		t.Setenv(key, "")
+	}
+
+	t.Chdir(t.TempDir())
+	config := filepath.Join(configDir, "opencode", "opencode.json")
+	const existing = `{"mcp":{"servers":{"kmt":{"type":"local","command":["existing"]}}}}`
+	writeFixture(t, config, existing)
+	if _, err := Run("install", []string{"opencode"}, Options{MCP: true}); err == nil || !strings.Contains(err.Error(), "inherited KMT MCP server") {
+		t.Fatalf("expected a conflict from the XDG config directory, got %v", err)
+	}
+
+	checkFile(t, config, existing)
 }
 
 func TestDoctorDoesNotRunUnknownBinary(t *testing.T) {

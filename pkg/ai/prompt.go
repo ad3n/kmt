@@ -19,8 +19,11 @@ func Prompt(ctx context.Context, agent, prompt string, stdout, stderr io.Writer)
 	case "cursor":
 		binary = "cursor-agent"
 		args = []string{"-p", "--output-format", "text", instruction + prompt}
+	case "opencode":
+		binary = "opencode"
+		args = []string{"run", "--", prompt}
 	default:
-		return fmt.Errorf("unsupported agent %q (choose codex, claude, cursor or gemini)", agent)
+		return fmt.Errorf("unsupported agent %q (choose codex, claude, cursor, gemini or opencode)", agent)
 	}
 
 	cmd := exec.CommandContext(ctx, binary, args...)

@@ -18,7 +18,7 @@ Manage PostgreSQL migrations across connections, schemas, and clusters.
 
 - Auto clean dirty migration
 
-- Offline KMT skill installation for Claude Code, Codex, Gemini CLI and Cursor
+- Offline KMT skill installation for Claude Code, Codex, Cursor, Gemini CLI, and OpenCode
 
 ## Install
 
@@ -65,7 +65,7 @@ To build the current checkout, run `go build -o kmt .`.
 | `mcp serve` | Serve read-only tools over stdio. |
 | `mcp config <agent>` | Print the project MCP configuration snippet. |
 | `ai [--agent <name>] "<prompt>"` | Run a single prompt through a local agent CLI. Defaults to Codex. |
-| `ai <command>` | Manage KMT skills for Claude Code, Codex, Gemini CLI and Cursor. |
+| `ai <command>` | Manage KMT skills for Claude Code, Codex, Cursor, Gemini CLI, and OpenCode. |
 | `upgrade` | Upgrade the KMT binary. |
 | `about` | Show the installed version. |
 | `help [<command>]` | Show command usage. |
@@ -77,7 +77,8 @@ and `--include-data`.
 ## Agent prompts
 
 Install and sign in to the agent CLI you want to use. From a trusted project,
-install the matching KMT skill once, then pass one quoted prompt.
+install the matching KMT skill once, then pass one quoted prompt. Codex is the
+default when you omit `--agent`.
 
 ```sh
 kmt ai install codex
@@ -94,12 +95,21 @@ kmt ai --agent cursor 'Explain the latest migration pair'
 kmt ai --agent gemini 'Check the local migration files for syntax errors'
 ```
 
+To use OpenCode, [build KMT from this checkout](#install), put `kmt` and
+`opencode` on PATH, then select OpenCode explicitly.
+
+```sh
+kmt ai install opencode
+kmt ai --agent opencode 'Use the KMT migration skill to lint the local migrations.'
+```
+
 | Agent | Local command | Prompt prefix |
 |---|---|---|
 | [Codex](https://developers.openai.com/codex/noninteractive/) (default) | `codex exec --sandbox workspace-write` | `$kmt` |
 | [Claude Code](https://code.claude.com/docs/en/cli-reference) | `claude -p` | Use the KMT migration skill. |
 | Cursor | `cursor-agent -p --output-format text` | Use the KMT migration skill. |
 | [Gemini CLI](https://geminicli.com/docs/cli/headless/) | `gemini -p` | Use the KMT migration skill. |
+| [OpenCode](https://opencode.ai/docs/cli/) | `opencode run --` | None |
 
 KMT runs the selected executable from PATH in the current directory, with no
 provider fallback. Cursor prompts require `cursor-agent` even if the editor
@@ -132,11 +142,16 @@ kmt ai status --format json
 | Gemini CLI | `.gemini/skills/kmt/SKILL.md` | `~/.gemini/skills/kmt/SKILL.md` |
 | Cursor | `.cursor/skills/kmt/SKILL.md` | `~/.cursor/skills/kmt/SKILL.md` |
 | Codex | `.agents/skills/kmt/SKILL.md` | `~/.agents/skills/kmt/SKILL.md` |
+| OpenCode | `.opencode/skills/kmt/SKILL.md` | `~/.config/opencode/skills/kmt/SKILL.md` |
 
 The default scope is the current directory (`--project`). Use `kmt ai install codex -g`
 for a personal installation across projects. Explicit names work even before the
 agent CLI is installed. `kmt ai install --all` selects the supported executables
 found on PATH. Detection checks availability only and never launches an agent.
+
+OpenCode uses `$XDG_CONFIG_HOME/opencode` when `XDG_CONFIG_HOME` is set. If that
+directory is outside your home directory, manage the global OpenCode skill in a
+separate command, such as `kmt ai install opencode --global`.
 
 Use `kmt ai install gemini cursor` for Gemini CLI and Cursor. Detection accepts
 either `cursor` or `cursor-agent`. Run `kmt ai doctor [agent...]` for local setup advice.
@@ -147,7 +162,7 @@ Start a new agent session with KMT on PATH. Try `/kmt` in Claude Code or
 `$kmt` in Codex with a request such as “Validate the public migration pairs and
 summarize any problems without changing the database.”
 
-- `kmt ai status [agent...]` checks the selected scope. Omit names to inspect all four.
+- `kmt ai status [agent...]` checks the selected scope. Omit names to inspect all supported agents in that scope.
 - `kmt ai update` refreshes existing installations from the current binary after a KMT upgrade. Optionally specify agent names. Use `--global` to refresh personal skills.
 - `kmt ai uninstall claude` removes only the managed skill and preserves other files.
 - Use `--dry-run` with install, update or uninstall to preview changes. Review local edits before using `--force` to replace or remove a modified managed file. Unmanaged files and symlinks are refused even with `--force`.
@@ -215,7 +230,7 @@ PostgreSQL servers. Use a read-only database role and approve access only for
 trusted clients. Reports can expose schema definitions, defaults, connection
 aliases and file names. No tools accept arbitrary SQL or mutate the database.
 
-Use `kmt ai install claude --mcp` (or `codex`, `cursor`, `gemini`) to install
+Use `kmt ai install claude --mcp` (or `codex`, `cursor`, `gemini`, `opencode`) to install
 the skill and create project registration. KMT must be on PATH. The client must
 start the server in the project directory. Review and enable the server in your
 agent before use. Registration is project-only and opt-in.
@@ -226,9 +241,28 @@ agent before use. Registration is project-only and opt-in.
 | Codex | `.codex/config.toml` |
 | Gemini CLI | `.gemini/settings.json` |
 | Cursor | `.cursor/mcp.json` |
+| OpenCode | `.opencode/opencode.jsonc` |
 
 For existing settings, merge the output of `kmt mcp config <agent>` manually.
 KMT refuses to overwrite custom settings even with `--force`.
+
+For OpenCode v2, preview the optional project registration before installing it.
+
+```sh
+kmt ai install opencode --mcp --dry-run
+kmt ai install opencode --mcp
+```
+
+For a new OpenCode registration, KMT checks all four project configuration paths
+(`opencode.json`, `opencode.jsonc`, `.opencode/opencode.json`, and
+`.opencode/opencode.jsonc`). KMT stops if it finds an existing project config,
+an inherited `kmt` server, or an inherited config it cannot parse. It also stops
+when an inherited config uses `{env:VAR}` or `{file:path}` substitutions.
+OpenCode expands these before parsing, so they can change server names or other
+configuration keys. Run `kmt mcp config opencode` and review the
+`mcp.servers.kmt` entry before merging it into your effective OpenCode config.
+Use `kmt ai install opencode` to install the skill alone.
+
 `kmt ai uninstall claude --mcp` removes the skill and the matching unmodified
 registration. Ownership records live in `.kmt/mcp/<agent>.json`. Keep these
 alongside project settings. Configurations from older versions without a record
@@ -290,3 +324,4 @@ scripts use `analyze`.
 - Secrets stay in the project's Kmtfile.yml. Only register trusted projects.
 - [Claude Code](https://code.claude.com/docs/en/mcp) and [Codex](https://developers.openai.com/codex/mcp/) describe project MCP registration and approval.
 - [Gemini CLI skills](https://geminicli.com/docs/cli/skills/) and [Cursor skills](https://cursor.com/docs/context/skills) describe skill discovery. See [Gemini CLI MCP](https://geminicli.com/docs/tools/mcp-server/) and [Cursor MCP](https://cursor.com/docs/context/mcp) for client setup.
+- [OpenCode skills](https://opencode.ai/docs/skills/) and [OpenCode MCP servers](https://opencode.ai/docs/mcp-servers/) describe skill discovery and local server configuration.

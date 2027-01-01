@@ -43,7 +43,7 @@ func (d emptyDriver) Driver() driver.Driver {
 }
 
 func (d emptyDriver) Open(string) (driver.Conn, error) {
-	return emptyConn{query: d.query}, nil
+	return emptyConn(d), nil
 }
 
 func (emptyConn) Prepare(string) (driver.Stmt, error) {
